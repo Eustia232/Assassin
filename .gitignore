@@ -32,3 +32,10 @@ test_import.txt
 # Environment / secrets
 .env
 .env.*
+
+# Windows NTFS download-mark artifacts
+*:Zone.Identifier
+
+# Local books (copyrighted, stay out of the repo)
+assets/*.txt
+!assets/welcome.txt
