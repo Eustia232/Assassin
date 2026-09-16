@@ -1,3 +1,17 @@
+2026-09-16
+
+- feat: add per-book chapter regex rules with tests
+  - Added `assets/regex/乡村教师.txt`、`黄金时代.txt`、`经济学原理.txt`、`人类简史.txt`、`海边的卡夫卡.txt`, each verified against the real book file (16 / 11 / 21 / 20 / 51 chapters, no false positives)
+  - 海边的卡夫卡 rule skips the 49-entry TOC page via negative lookahead (heading followed by another heading / 村上春树年谱 / 叫乌鸦的少年); front matter merges into the 村上春树年谱 chapter
+  - All rules tolerate CRLF line endings and full-width spaces around titles
+  - Added `tests/test_chapter_rule_assets.py`: rule loading checks, synthetic split samples including false-positive cases (body lines starting with 第X章, TOC pages), and real-book integration tests that skip when the book file is absent (books stay untracked by design)
+  - Rule selection remains a global setting switched in the Chapter Rules dialog (no code changes in `src/`)
+
+- chore: remove Zone.Identifier artifacts and ignore local books
+  - Deleted Windows `*:Zone.Identifier` download-mark artifacts under `assets/`
+  - `.gitignore`: ignore `*:Zone.Identifier` and local book texts (`assets/*.txt`, re-include `!assets/welcome.txt`); files under `assets/regex/` remain tracked
+  - Books intentionally stay out of the public repo (copyright); release archives automatically exclude them because CI only checks out tracked files
+
 2026-03-26
 
 - feat: added `Ctrl+I` hotkey and `ChapterListDialog` to navigate the table of contents.
