@@ -1,4 +1,4 @@
-from typing import Optional, List
+from typing import Optional
 from pydantic import BaseModel, Field
 
 
@@ -16,6 +16,7 @@ class BookMeta(BaseModel):
 class StyleSettings(BaseModel):
     font_family: str = "Noto Sans"
     font_size: int = 18
+    line_height: float = 1.3
     text_color: str = "#111111"
     bg_color: str = "#FFFFFF"
     auto_hide_enabled: bool = True

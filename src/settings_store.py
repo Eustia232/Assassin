@@ -6,6 +6,7 @@ from typing import Dict, Any
 DEFAULT_SETTINGS = {
     "font_family": "Noto Sans",
     "font_size": 18,
+    "line_height": 1.3,
     "text_color": "#111111",
     "bg_color": "#FFFFFF",
     "auto_hide_enabled": False,  # Disabled by default
