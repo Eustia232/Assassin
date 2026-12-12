@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QColorDialog,
     QCheckBox,
     QListWidget,
+    QListWidgetItem,
     QDoubleSpinBox,
     QMessageBox,
     QSizePolicy,
@@ -55,6 +56,7 @@ from .regex_rules import (
 )
 from .app_paths import get_app_dir, get_data_dir
 from .presets import PresetStore, clamp_to_screen, PRESET_STYLE_KEYS
+from .progress import ProgressStore
 
 
 class QtReaderView:
@@ -618,6 +620,15 @@ class TitleBar(QWidget):
         layout.addWidget(self.title_label)
         layout.addStretch()
 
+        # Bookmark list button (same style as the minimize button)
+        self.bookmark_btn = QPushButton("📌")
+        self.bookmark_btn.setFixedSize(30, 24)
+        self.bookmark_btn.setStyleSheet(
+            "QPushButton { border: none; background: transparent; } "
+            "QPushButton:hover { background: #ddd; }"
+        )
+        layout.addWidget(self.bookmark_btn)
+
         # Minimize button
         self.min_btn = QPushButton("─")
         self.min_btn.setFixedSize(30, 24)
@@ -701,6 +712,111 @@ class SearchBar(QWidget):
         self._count_label.setText(f"{current}/{total}" if total > 0 else "0/0")
 
 
+class AddBookmarkDialog(QDialog):
+    """Dialog asking for a bookmark name (prefilled with the chapter title)."""
+
+    def __init__(self, default_name: str, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("添加书签")
+        self.setMinimumWidth(300)
+
+        layout = QVBoxLayout(self)
+
+        self.name_edit = QLineEdit(default_name)
+        self.name_edit.selectAll()
+        layout.addWidget(self.name_edit)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def get_name(self) -> str:
+        """Return the trimmed bookmark name entered by the user."""
+        return self.name_edit.text().strip()
+
+
+class BookmarkListDialog(QDialog):
+    """Dialog listing bookmarks across books, with delete and jump.
+
+    Entries are (resolved_path_str, bookmark_dict) pairs as returned by
+    ProgressStore.list_all_bookmarks(). Rows whose book file no longer
+    exists are disabled (greyed out, tooltip "文件不存在"). Deletions are
+    recorded in `removed` as (path_str, bookmark_id) pairs for the caller
+    to persist via ProgressStore.remove_bookmark().
+    """
+
+    def __init__(self, bookmarks: List[Tuple[str, Dict[str, Any]]], parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("书签")
+        self.resize(460, 420)
+        self._entries: List[Tuple[str, Dict[str, Any]]] = list(bookmarks)
+        self.removed: List[Tuple[str, str]] = []
+
+        layout = QVBoxLayout(self)
+
+        self.list_widget = QListWidget()
+        layout.addWidget(self.list_widget)
+
+        for book_path, bookmark in self._entries:
+            self.list_widget.addItem(self._make_item(book_path, bookmark))
+
+        self.list_widget.itemDoubleClicked.connect(self.accept)
+
+        self._shortcut_enter = QShortcut(QKeySequence(Qt.Key_Return), self)
+        self._shortcut_enter.activated.connect(self.accept)
+
+        self.delete_btn = QPushButton("删除")
+        self.delete_btn.clicked.connect(self._delete_selected)
+        layout.addWidget(self.delete_btn)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    @staticmethod
+    def _make_item(book_path: str, bookmark: Dict[str, Any]) -> QListWidgetItem:
+        """Build one list row; disable it when the book file is gone."""
+        name = str(bookmark.get("name", ""))
+        chapter_title = str(bookmark.get("chapter_title", ""))
+        ratio = float(bookmark.get("scroll_ratio", 0.0))
+        item = QListWidgetItem(
+            f"{name} — {Path(book_path).stem} · {chapter_title} · {round(ratio * 100)}%"
+        )
+        if not Path(book_path).exists():
+            item.setFlags(item.flags() & ~Qt.ItemIsEnabled)
+            item.setToolTip("文件不存在")
+        return item
+
+    def _delete_selected(self) -> None:
+        """Remove the selected (enabled) entry; the caller persists the change."""
+        row = self.list_widget.currentRow()
+        if row < 0 or row >= len(self._entries):
+            return
+        item = self.list_widget.item(row)
+        if item is None or not (item.flags() & Qt.ItemIsEnabled):
+            return
+        book_path, bookmark = self._entries[row]
+        self.list_widget.takeItem(row)
+        self._entries.pop(row)
+        self.removed.append((book_path, str(bookmark.get("id", ""))))
+
+    def get_selected(self) -> Optional[Tuple[str, Dict[str, Any]]]:
+        """Return the selected (enabled) entry, or None when nothing is usable."""
+        row = self.list_widget.currentRow()
+        if row < 0 or row >= len(self._entries):
+            return None
+        item = self.list_widget.item(row)
+        if item is None or not (item.flags() & Qt.ItemIsEnabled):
+            return None
+        return self._entries[row]
+
+
 class MainWindow(QMainWindow):
     def __init__(self, settings_path: Optional[Path] = None):
         super().__init__()
@@ -722,6 +838,7 @@ class MainWindow(QMainWindow):
         self.reader_core = ReaderCore()
         self.settings_controller = SettingsController(self.settings_store)
         self.preset_store = PresetStore()
+        self.progress_store = ProgressStore()
         self._current_file: Optional[Path] = None  # Track currently opened file
 
         # Reset auto-hide on each startup (opacity is restored from saved value)
@@ -745,6 +862,8 @@ class MainWindow(QMainWindow):
         # Custom title bar
         self._title_bar = TitleBar()
         main_layout.addWidget(self._title_bar)
+        # Title-bar 📌 button opens the bookmark list dialog
+        self._title_bar.bookmark_btn.clicked.connect(self._open_bookmark_list)
 
         # Reader view (main content area)
         self.reader_view = QtReaderView()
@@ -833,6 +952,13 @@ class MainWindow(QMainWindow):
         # Chapter rule selector shortcut (Ctrl+U)
         self._shortcut_rules = QShortcut(QKeySequence("Ctrl+U"), self)
         self._shortcut_rules.activated.connect(self.open_rule_selector)
+
+        # Bookmarks: Ctrl+B adds one at the current position, Ctrl+Shift+B lists all
+        self._shortcut_add_bookmark = QShortcut(QKeySequence("Ctrl+B"), self)
+        self._shortcut_add_bookmark.activated.connect(self._add_bookmark)
+
+        self._shortcut_bookmark_list = QShortcut(QKeySequence("Ctrl+Shift+B"), self)
+        self._shortcut_bookmark_list.activated.connect(self._open_bookmark_list)
 
         # Apply window opacity (restore saved value)
         _saved_opacity = self.settings_store.get().get("window_opacity", 100)
@@ -941,9 +1067,34 @@ class MainWindow(QMainWindow):
         if fn:
             self.open_text_file(Path(fn))
 
-    def open_text_file(self, path: Path) -> None:
+    def open_text_file(
+        self, path: Path, jump: Optional[Tuple[int, float]] = None
+    ) -> None:
+        # Switching books: persist the progress of the book we are leaving
+        if self._current_file and self._current_file != path:
+            self.progress_store.save_progress(
+                self._current_file,
+                self.reader_core.get_current_chapter_index(),
+                self._current_scroll_ratio(),
+            )
         self._current_file = path
         self.reader_core.load_txt(path, chapter_pattern=self._get_chapter_pattern())
+        count = self.reader_core.get_chapter_count()
+
+        # Chapter to show: an explicit jump (bookmark) wins, otherwise the
+        # per-book saved progress applies. Both are clamped to valid chapters.
+        progress = self.progress_store.get_progress(path)
+        target_ratio: Optional[float] = None
+        if jump is not None:
+            chapter = max(0, min(jump[0], count - 1))
+            target_ratio = float(jump[1])
+        elif "chapter_index" in progress:
+            chapter = max(0, min(int(progress["chapter_index"]), count - 1))
+            target_ratio = float(progress.get("scroll_ratio", 0.0))
+        else:
+            chapter = 0
+        self.reader_core.set_chapter_index(chapter)
+
         html = self.reader_core.get_current_chapter_html()
         self.reader_view.set_content(html)
         # Update title bar with chapter info
@@ -952,6 +1103,9 @@ class MainWindow(QMainWindow):
         self.settings_controller.apply_settings_to_view()
         # Keep an open search bar consistent with the new book's chapters
         self._refresh_search_after_chapter_change()
+        # Scroll to the jumped/restored ratio once the content is rendered
+        if target_ratio is not None:
+            QTimer.singleShot(100, lambda: self._set_scroll_ratio(target_ratio))
 
     def _update_title_bar(self) -> None:
         """Update title bar with file name, chapter info, and scroll percentage."""
@@ -1222,6 +1376,9 @@ class MainWindow(QMainWindow):
                     self._update_title_bar()
                     self.reader_view.widget.verticalScrollBar().setValue(0)
                     self.reading_state.reset_position(self._current_file)
+                    # Rule change re-chaptered the book: zero its progress
+                    # (bookmarks are kept; jumps stay safe via clamping).
+                    self.progress_store.save_progress(self._current_file, 0, 0.0)
                     self._refresh_search_after_chapter_change()
 
         self._dialog_open = False
@@ -1230,6 +1387,19 @@ class MainWindow(QMainWindow):
         """Set scroll position (called after content is rendered)."""
         scrollbar = self.reader_view.widget.verticalScrollBar()
         scrollbar.setValue(pos)
+
+    def _set_scroll_ratio(self, ratio: float) -> None:
+        """Scroll to a 0..1 ratio of the chapter (called after content is rendered)."""
+        scrollbar = self.reader_view.widget.verticalScrollBar()
+        scrollbar.setValue(round(ratio * scrollbar.maximum()))
+
+    def _current_scroll_ratio(self) -> float:
+        """Current scroll position as a 0..1 ratio (0.0 when there is nothing to scroll)."""
+        scrollbar = self.reader_view.widget.verticalScrollBar()
+        maximum = scrollbar.maximum()
+        if maximum == 0:
+            return 0.0
+        return scrollbar.value() / maximum
 
     def _save_reading_state(self) -> None:
         """Save current reading state."""
@@ -1247,6 +1417,11 @@ class MainWindow(QMainWindow):
                 "height": geo.height(),
             },
         )
+        # Per-book progress persistence (skipped when no book is open)
+        if self._current_file:
+            self.progress_store.save_progress(
+                self._current_file, chapter_idx, self._current_scroll_ratio()
+            )
 
     def closeEvent(self, event):
         """Save reading state when window is closed."""
@@ -1290,6 +1465,76 @@ class MainWindow(QMainWindow):
                     self._refresh_search_after_chapter_change()
 
         self._dialog_open = False
+
+    # ---- Bookmarks (Ctrl+B add / Ctrl+Shift+B list / TitleBar 📌) ----
+
+    def _add_bookmark(self) -> None:
+        """Add a bookmark at the current position after asking for a name."""
+        if not self._current_file or not self.reader_core.chapters:
+            QMessageBox.information(self, "添加书签", "请先打开一本书。")
+            return
+        chapter_idx = self.reader_core.get_current_chapter_index()
+        chapter_title = self.reader_core.chapters[chapter_idx].title
+
+        self._dialog_open = True
+        self._auto_hide_timer.stop()
+
+        dlg = AddBookmarkDialog(chapter_title, self)
+        if dlg.exec():
+            name = dlg.get_name()
+            if name:
+                self.progress_store.add_bookmark(
+                    self._current_file,
+                    name,
+                    chapter_idx,
+                    chapter_title,
+                    self._current_scroll_ratio(),
+                )
+
+        self._dialog_open = False
+
+    def _open_bookmark_list(self) -> None:
+        """Show all bookmarks; jump to the selected one (across books)."""
+        self._dialog_open = True
+        self._auto_hide_timer.stop()
+
+        dlg = BookmarkListDialog(self.progress_store.list_all_bookmarks(), self)
+        accepted = dlg.exec()
+
+        self._dialog_open = False
+
+        # Deletions take effect immediately, even when the dialog is cancelled
+        for book_path, bookmark_id in dlg.removed:
+            self.progress_store.remove_bookmark(Path(book_path), bookmark_id)
+
+        if accepted:
+            selected = dlg.get_selected()
+            if selected:
+                book_path, bookmark = selected
+                self.jump_to_bookmark(
+                    Path(book_path),
+                    int(bookmark.get("chapter_index", 0)),
+                    float(bookmark.get("scroll_ratio", 0.0)),
+                )
+
+    def jump_to_bookmark(
+        self, book_path: Path, chapter_index: int, scroll_ratio: float
+    ) -> None:
+        """Jump to a bookmark, switching books first when necessary."""
+        if not self._current_file or self._current_file != Path(book_path):
+            self.open_text_file(Path(book_path), jump=(chapter_index, scroll_ratio))
+            return
+        # Same book: jump within the current chapter list (clamped)
+        count = self.reader_core.get_chapter_count()
+        chapter = max(0, min(chapter_index, count - 1))
+        if self.reader_core.set_chapter_index(chapter):
+            html = self.reader_core.get_current_chapter_html()
+            self.reader_view.set_content(html)
+            self.settings_controller.apply_settings_to_view()
+            self._update_title_bar()
+            self._refresh_search_after_chapter_change()
+            QTimer.singleShot(100, lambda: self._set_scroll_ratio(scroll_ratio))
+            self._save_reading_state()
 
     def _do_hide(self) -> None:
         try:
