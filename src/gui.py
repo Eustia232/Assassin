@@ -1,5 +1,5 @@
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from PySide6.QtWidgets import (
     QApplication,
@@ -41,7 +41,8 @@ from PySide6.QtGui import (
 )
 from PySide6.QtCore import Qt, QTimer, QPoint, QRect
 
-from .reader import ReaderCore
+from .reader import ReaderCore, render_chapter_html
+from .text_search import TextMatch, find_matches, SCOPE_CHAPTER, SCOPE_BOOK
 from .settings_store import SettingsStore
 from .settings_controller import SettingsController
 from .style import wrap_html_with_style
@@ -651,6 +652,55 @@ class TitleBar(QWidget):
         self._drag_pos = None
 
 
+class SearchBar(QWidget):
+    """Bottom search bar: query input, scope toggle, counter and nav buttons."""
+
+    def __init__(self, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(6, 4, 6, 4)
+        layout.setSpacing(6)
+
+        self._query_edit = QLineEdit()
+        self._query_edit.setPlaceholderText("查找…")
+        layout.addWidget(self._query_edit, stretch=1)
+
+        self._scope_combo = QComboBox()
+        self._scope_combo.addItem("当前章节", SCOPE_CHAPTER)
+        self._scope_combo.addItem("全书", SCOPE_BOOK)
+        layout.addWidget(self._scope_combo)
+
+        self._count_label = QLabel("0/0")
+        layout.addWidget(self._count_label)
+
+        self._prev_btn = QPushButton("上一个")
+        layout.addWidget(self._prev_btn)
+
+        self._next_btn = QPushButton("下一个")
+        layout.addWidget(self._next_btn)
+
+        # Same frameless style as the TitleBar close button
+        self._close_btn = QPushButton("关闭")
+        self._close_btn.setStyleSheet(
+            "QPushButton { border: none; background: transparent; } "
+            "QPushButton:hover { background: #e81123; color: white; }"
+        )
+        layout.addWidget(self._close_btn)
+
+    def query(self) -> str:
+        """Return the current query text."""
+        return self._query_edit.text()
+
+    def scope(self) -> str:
+        """Return the selected scope (SCOPE_CHAPTER or SCOPE_BOOK)."""
+        data = self._scope_combo.currentData()
+        return SCOPE_CHAPTER if data is None else str(data)
+
+    def set_count(self, current: int, total: int) -> None:
+        """Update the match counter label ("0/0" when there are no matches)."""
+        self._count_label.setText(f"{current}/{total}" if total > 0 else "0/0")
+
+
 class MainWindow(QMainWindow):
     def __init__(self, settings_path: Optional[Path] = None):
         super().__init__()
@@ -721,6 +771,41 @@ class MainWindow(QMainWindow):
 
         # Connect text browser to frame for wheel event forwarding
         self._frame.set_text_browser(self.reader_view.widget)
+
+        # In-book search bar (docked below the reader view, hidden by default)
+        self.search_bar = SearchBar()
+        main_layout.addWidget(self.search_bar)
+        self.search_bar.hide()
+        self._matches: List[TextMatch] = []
+        self._match_pos: int = 0
+        self._search_query: str = ""  # Query the current _matches were found with
+        self._search_bar_active = False  # Pauses auto-hide while the bar is open
+
+        # Search shortcuts: Ctrl+F opens, F3/Shift+F3 navigate matches
+        self._shortcut_search = QShortcut(QKeySequence("Ctrl+F"), self)
+        self._shortcut_search.activated.connect(self._open_search)
+
+        self._shortcut_search_next = QShortcut(QKeySequence("F3"), self)
+        self._shortcut_search_next.activated.connect(lambda: self._go_match(1))
+
+        self._shortcut_search_prev = QShortcut(QKeySequence("Shift+F3"), self)
+        self._shortcut_search_prev.activated.connect(lambda: self._go_match(-1))
+
+        # Bar-local shortcuts: Shift+Return = previous match, Esc = close
+        self._search_prev_shortcut = QShortcut(
+            QKeySequence("Shift+Return"), self.search_bar
+        )
+        self._search_prev_shortcut.activated.connect(lambda: self._go_match(-1))
+        self._search_close_esc = QShortcut(QKeySequence(Qt.Key_Escape), self.search_bar)
+        self._search_close_esc.activated.connect(self._close_search)
+
+        # Search triggers: Return re-searches when the text changed, the scope
+        # combo always re-searches, buttons navigate, close hides the bar.
+        self.search_bar._query_edit.returnPressed.connect(self._on_search_return)
+        self.search_bar._scope_combo.currentIndexChanged.connect(self._run_search)
+        self.search_bar._prev_btn.clicked.connect(lambda: self._go_match(-1))
+        self.search_bar._next_btn.clicked.connect(lambda: self._go_match(1))
+        self.search_bar._close_btn.clicked.connect(self._close_search)
 
         # Connect scroll signal to update title bar percentage
         self.reader_view.widget.verticalScrollBar().valueChanged.connect(
@@ -831,8 +916,8 @@ class MainWindow(QMainWindow):
 
     def _check_mouse_position(self) -> None:
         """Check if mouse is outside the entire window (including title bar)."""
-        # Don't auto-hide if disabled, dialog is open, or window is hidden
-        if self._dialog_open or not self.isVisible():
+        # Don't auto-hide if disabled, dialog/search bar is open, or window is hidden
+        if self._dialog_open or self._search_bar_active or not self.isVisible():
             return
         if not self.settings_store.get().get("auto_hide_enabled", False):
             return
@@ -865,6 +950,8 @@ class MainWindow(QMainWindow):
         self._update_title_bar()
         # ensure style applied
         self.settings_controller.apply_settings_to_view()
+        # Keep an open search bar consistent with the new book's chapters
+        self._refresh_search_after_chapter_change()
 
     def _update_title_bar(self) -> None:
         """Update title bar with file name, chapter info, and scroll percentage."""
@@ -902,6 +989,8 @@ class MainWindow(QMainWindow):
             self._update_title_bar()
             # Scroll to top of new chapter
             self.reader_view.widget.verticalScrollBar().setValue(0)
+            # Keep an open search bar consistent with the new chapter
+            self._refresh_search_after_chapter_change()
             # Save reading state after chapter change
             self._save_reading_state()
 
@@ -914,8 +1003,111 @@ class MainWindow(QMainWindow):
             self._update_title_bar()
             # Scroll to top of new chapter
             self.reader_view.widget.verticalScrollBar().setValue(0)
+            # Keep an open search bar consistent with the new chapter
+            self._refresh_search_after_chapter_change()
             # Save reading state after chapter change
             self._save_reading_state()
+
+    # ---- In-book search (Ctrl+F) ----
+
+    def _open_search(self) -> None:
+        """Show the search bar, focus the query edit and select all text."""
+        self.search_bar.show()
+        self._search_bar_active = True
+        if self.search_bar.query():
+            self._run_search()
+        self.search_bar._query_edit.setFocus()
+        self.search_bar._query_edit.selectAll()
+
+    def _on_search_return(self) -> None:
+        """Return in the query edit: re-search if text changed, then jump."""
+        if self.search_bar.query() != self._search_query:
+            self._run_search()
+        self._go_match(0)
+
+    def _run_search(self) -> None:
+        """Recompute matches for the current query/scope and update the counter."""
+        query = self.search_bar.query()
+        scope = self.search_bar.scope()
+        self._search_query = query
+        current = self.reader_core.get_current_chapter_index()
+        self._matches = find_matches(
+            self.reader_core.chapters, query, scope, current
+        )
+        # Re-anchor to the first match from the visible chapter onwards
+        self._match_pos = 0
+        for i, match in enumerate(self._matches):
+            if match.chapter_index >= current:
+                self._match_pos = i
+                break
+        if self._matches:
+            self.search_bar.set_count(self._match_pos + 1, len(self._matches))
+        else:
+            self.search_bar.set_count(0, 0)
+
+    def _go_match(self, delta: int) -> None:
+        """Jump to the next (delta=1) or previous (delta=-1) match."""
+        if not self.search_bar.isVisible() or not self._matches:
+            return
+        total = len(self._matches)
+        self._match_pos = (self._match_pos + delta) % total
+        match = self._matches[self._match_pos]
+        current = self.reader_core.get_current_chapter_index()
+        if match.chapter_index != current and not self.reader_core.set_chapter_index(
+            match.chapter_index
+        ):
+            return
+        active = self._render_match_chapter()
+        self.reader_view.widget.scrollToAnchor(f"hl_{active}")
+        self.search_bar.set_count(self._match_pos + 1, total)
+        self._save_reading_state()
+
+    def _render_match_chapter(self) -> int:
+        """Re-render the current match's chapter with its highlight ranges.
+
+        Returns the index of the current match within that chapter's highlight
+        list (the "hl_{active}" anchor suffix used for scrolling).
+        """
+        match = self._matches[self._match_pos]
+        chapter_matches = [
+            m for m in self._matches if m.chapter_index == match.chapter_index
+        ]
+        ranges = [
+            (m.char_offset, m.char_offset + len(self._search_query))
+            for m in chapter_matches
+        ]
+        active = chapter_matches.index(match)
+        chapter = self.reader_core.chapters[match.chapter_index]
+        self.reader_view.set_content(render_chapter_html(chapter, ranges, active))
+        self.settings_controller.apply_settings_to_view()
+        self._update_title_bar()
+        return active
+
+    def _close_search(self) -> None:
+        """Hide the search bar and restore the plain (unhighlighted) view."""
+        if not self.search_bar.isVisible():
+            return
+        # Record the pre-close scroll value before re-rendering resets it
+        scroll_pos = self.reader_view.widget.verticalScrollBar().value()
+        self.search_bar.hide()
+        self._search_bar_active = False
+        html = self.reader_core.get_current_chapter_html()
+        self.reader_view.set_content(html)
+        self.settings_controller.apply_settings_to_view()
+        self._update_title_bar()
+        self.reader_view.widget.verticalScrollBar().setValue(scroll_pos)
+        self.reader_view.widget.setFocus()
+
+    def _refresh_search_after_chapter_change(self) -> None:
+        """Keep the open search bar consistent after a chapter/book change."""
+        if not self._search_bar_active:
+            return
+        self._run_search()
+        if not self._matches:
+            return
+        match = self._matches[self._match_pos]
+        if match.chapter_index == self.reader_core.get_current_chapter_index():
+            self._render_match_chapter()
 
     def _restore_reading_state(self) -> None:
         """Restore last opened file, chapter, scroll position, and window geometry on startup."""
@@ -1030,6 +1222,7 @@ class MainWindow(QMainWindow):
                     self._update_title_bar()
                     self.reader_view.widget.verticalScrollBar().setValue(0)
                     self.reading_state.reset_position(self._current_file)
+                    self._refresh_search_after_chapter_change()
 
         self._dialog_open = False
 
@@ -1094,6 +1287,7 @@ class MainWindow(QMainWindow):
                     self._update_title_bar()
                     self.reader_view.widget.verticalScrollBar().setValue(0)
                     self._save_reading_state()
+                    self._refresh_search_after_chapter_change()
 
         self._dialog_open = False
 
