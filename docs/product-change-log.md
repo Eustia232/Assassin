@@ -9,6 +9,12 @@
 - Added bookmarks: cross-book bookmark list via `Ctrl+Shift+B`, add at the current position via `Ctrl+B`, bookmark button in the title bar; entries whose source file is missing are shown greyed out and cannot be opened
 - Per-book reading progress is now saved as a scroll ratio and restored automatically when switching books or reopening the app (`progress.json` schema changed from `char_offset` to `scroll_ratio`)
 
+### fix: Final-review hardening for the feature batch
+- `Enter` in the search bar now walks to the next match (wraps around); `Shift+Enter` walks backward
+- Opening a missing/unreadable book now shows a warning instead of raising; a failed load no longer switches the current book
+- Cross-book bookmark jumps persist reading state immediately; startup dual-restore behavior documented in code
+- `get_preset` sanitizes hand-edited `presets.json` records at read time, so applying a preset cannot raise on malformed data
+
 ## 2026-08-25
 
 ### fix: Prioritize reading progress over filename in title bar
