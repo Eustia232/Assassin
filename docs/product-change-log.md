@@ -1,5 +1,14 @@
 # Product Change Log
 
+## 2026-12-12
+
+### feat: In-book search, style presets, bookmarks and per-book progress
+- Added `Ctrl+F` in-book search bar: defaults to the current chapter, switchable to the whole book, with match highlighting and `F3` / `Shift+F3` navigation
+- Added named style presets in the settings dialog (position / size / font / font size / text color / line height / background color / opacity) with Apply / Save as / Delete
+- Fixed the settings dialog Cancel button to roll back all fields to the state at dialog open, instead of only some controls
+- Added bookmarks: cross-book bookmark list via `Ctrl+Shift+B`, add at the current position via `Ctrl+B`, bookmark button in the title bar; entries whose source file is missing are shown greyed out and cannot be opened
+- Per-book reading progress is now saved as a scroll ratio and restored automatically when switching books or reopening the app (`progress.json` schema changed from `char_offset` to `scroll_ratio`)
+
 ## 2026-08-25
 
 ### fix: Prioritize reading progress over filename in title bar
