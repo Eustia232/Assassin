@@ -1,5 +1,5 @@
 from pathlib import Path
-from typing import Optional
+from typing import Any, Dict, Optional, Tuple
 
 from PySide6.QtWidgets import (
     QApplication,
@@ -21,12 +21,12 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QColorDialog,
     QCheckBox,
-    QSlider,
     QListWidget,
-    QListWidgetItem,
     QDoubleSpinBox,
     QMessageBox,
     QSizePolicy,
+    QGroupBox,
+    QInputDialog,
 )
 from PySide6.QtGui import (
     QIcon,
@@ -37,10 +37,9 @@ from PySide6.QtGui import (
     QKeySequence,
     QPainter,
     QBrush,
+    QGuiApplication,
 )
-from PySide6.QtCore import Qt, QTimer, QPoint, QRect, QSize
-
-import sys
+from PySide6.QtCore import Qt, QTimer, QPoint, QRect
 
 from .reader import ReaderCore
 from .settings_store import SettingsStore
@@ -54,6 +53,7 @@ from .regex_rules import (
     load_rule_pattern,
 )
 from .app_paths import get_app_dir, get_data_dir
+from .presets import PresetStore, clamp_to_screen, PRESET_STYLE_KEYS
 
 
 class QtReaderView:
@@ -161,13 +161,24 @@ class RuleListDialog(QDialog):
 class SettingsDialog(QDialog):
     """Settings dialog with font, size, colors, and hotkey controls."""
 
-    def __init__(self, settings_controller, parent=None):
+    def __init__(self, settings_controller, preset_store, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Settings")
         self.setMinimumWidth(400)
         self.settings_controller = settings_controller
+        self.preset_store = preset_store
         self._current_settings = settings_controller.get_settings().copy()
         self._main_window = parent  # Store reference to MainWindow
+
+        # Snapshot settings and window geometry on open (for Cancel rollback)
+        self._snapshot: Dict[str, Any] = dict(self._current_settings)
+        parent_geo = parent.geometry() if parent is not None else QRect()
+        self._snapshot_geometry: Tuple[int, int, int, int] = (
+            parent_geo.x(),
+            parent_geo.y(),
+            parent_geo.width(),
+            parent_geo.height(),
+        )
 
         layout = QVBoxLayout(self)
 
@@ -192,6 +203,17 @@ class SettingsDialog(QDialog):
         self.size_spin.valueChanged.connect(self._on_size_changed)
         form.addRow("Size:", self.size_spin)
 
+        # Line height
+        self.line_height_spin = QDoubleSpinBox()
+        self.line_height_spin.setRange(1.0, 3.0)
+        self.line_height_spin.setDecimals(2)
+        self.line_height_spin.setSingleStep(0.05)
+        self.line_height_spin.setValue(
+            float(self._current_settings.get("line_height", 1.3))
+        )
+        self.line_height_spin.valueChanged.connect(self._on_line_height_changed)
+        form.addRow("Line Height:", self.line_height_spin)
+
         # Text color
         self.text_color_btn = QPushButton()
         self._text_color = self._current_settings.get("text_color", "#111111")
@@ -199,7 +221,12 @@ class SettingsDialog(QDialog):
         self.text_color_btn.clicked.connect(self._pick_text_color)
         form.addRow("Text Color:", self.text_color_btn)
 
-        # Background color setting removed — background handled by window/frame
+        # Background color (window frame background, live preview)
+        self.bg_color_btn = QPushButton()
+        self._bg_color = self._current_settings.get("bg_color", "#FFFFFF")
+        self._update_color_button(self.bg_color_btn, self._bg_color)
+        self.bg_color_btn.clicked.connect(self._pick_bg_color)
+        form.addRow("Background Color:", self.bg_color_btn)
 
         # Window opacity control (0.1-100)
         opacity_layout = QHBoxLayout()
@@ -230,6 +257,29 @@ class SettingsDialog(QDialog):
         form.addRow("Auto-hide:", self.auto_hide_checkbox)
 
         layout.addLayout(form)
+
+        # Presets area (independent group below the form)
+        presets_group = QGroupBox("预设")
+        presets_layout = QVBoxLayout(presets_group)
+
+        self.preset_combo = QComboBox()
+        self.preset_combo.addItems(self.preset_store.list_presets())
+        presets_layout.addWidget(self.preset_combo)
+
+        preset_buttons_layout = QHBoxLayout()
+        self.preset_apply_btn = QPushButton("应用")
+        self.preset_save_btn = QPushButton("另存为…")
+        self.preset_delete_btn = QPushButton("删除")
+        preset_buttons_layout.addWidget(self.preset_apply_btn)
+        preset_buttons_layout.addWidget(self.preset_save_btn)
+        preset_buttons_layout.addWidget(self.preset_delete_btn)
+        presets_layout.addLayout(preset_buttons_layout)
+
+        self.preset_apply_btn.clicked.connect(self._apply_preset)
+        self.preset_save_btn.clicked.connect(self._save_preset_as)
+        self.preset_delete_btn.clicked.connect(self._delete_preset)
+
+        layout.addWidget(presets_group)
 
         # Preview area
         preview_label = QLabel("Preview:")
@@ -278,7 +328,117 @@ class SettingsDialog(QDialog):
             )
             self._update_preview()
 
-    # Background color control removed — no handler
+    def _on_line_height_changed(self, value):
+        self._current_settings["line_height"] = value
+        self.settings_controller.update_setting("line_height", value, persist=False)
+        self._update_preview()
+
+    def _pick_bg_color(self):
+        color = QColorDialog.getColor(QColor(self._bg_color), self)
+        if color.isValid():
+            self._bg_color = color.name()
+            self._current_settings["bg_color"] = self._bg_color
+            self._update_color_button(self.bg_color_btn, self._bg_color)
+            self.settings_controller.update_setting(
+                "bg_color", self._bg_color, persist=False
+            )
+            if self._main_window and hasattr(self._main_window, "set_bg_color"):
+                self._main_window.set_bg_color(self._bg_color)
+
+    # ---- Presets ----
+
+    def _refresh_preset_combo(self, select_name: Optional[str] = None) -> None:
+        self.preset_combo.clear()
+        self.preset_combo.addItems(self.preset_store.list_presets())
+        if select_name is not None:
+            index = self.preset_combo.findText(select_name)
+            if index >= 0:
+                self.preset_combo.setCurrentIndex(index)
+
+    def _sync_widgets_from_settings(self) -> None:
+        """Reflect the (possibly preset-merged) settings in the dialog controls."""
+        self.font_combo.setCurrentText(
+            self._current_settings.get("font_family", "Noto Sans")
+        )
+        self.size_spin.setValue(int(self._current_settings.get("font_size", 18)))
+        self.line_height_spin.setValue(
+            float(self._current_settings.get("line_height", 1.3))
+        )
+        self._text_color = self._current_settings.get("text_color", "#111111")
+        self._update_color_button(self.text_color_btn, self._text_color)
+        self._bg_color = self._current_settings.get("bg_color", "#FFFFFF")
+        self._update_color_button(self.bg_color_btn, self._bg_color)
+        self.opacity_spin.setValue(
+            float(self._current_settings.get("window_opacity", 100))
+        )
+
+    def _screen_tuple(self) -> Tuple[int, int, int, int]:
+        screen = self.screen()
+        if screen is None:
+            screen = QGuiApplication.primaryScreen()
+        geo = screen.availableGeometry()
+        return (geo.x(), geo.y(), geo.width(), geo.height())
+
+    def _apply_preset(self) -> None:
+        name = self.preset_combo.currentText()
+        if not name:
+            return
+        preset = self.preset_store.get_preset(name)
+        if not preset:
+            return
+        # Merge semantics: style keys missing from the preset keep current values
+        for key in PRESET_STYLE_KEYS:
+            if key in preset:
+                self._current_settings[key] = preset[key]
+                self.settings_controller.update_setting(
+                    key, preset[key], persist=False
+                )
+        self._sync_widgets_from_settings()
+        self._update_preview()
+        if self._main_window:
+            if hasattr(self._main_window, "set_bg_color"):
+                self._main_window.set_bg_color(
+                    self._current_settings.get("bg_color", "#FFFFFF")
+                )
+            if hasattr(self._main_window, "apply_geometry"):
+                position = preset.get("position", [100, 100])
+                size = preset.get("size", [400, 500])
+                x, y, w, h = clamp_to_screen(
+                    int(position[0]),
+                    int(position[1]),
+                    int(size[0]),
+                    int(size[1]),
+                    self._screen_tuple(),
+                )
+                self._main_window.apply_geometry(x, y, w, h)
+
+    def _save_preset_as(self) -> None:
+        count = len(self.preset_store.list_presets())
+        name, ok = QInputDialog.getText(
+            self, "另存为预设", "预设名称:", text=f"预设 {count + 1}"
+        )
+        if not ok or not name.strip():
+            return
+        name = name.strip()
+        geo = (
+            self._main_window.geometry()
+            if self._main_window is not None
+            else self.geometry()
+        )
+        data: Dict[str, Any] = {
+            key: self._current_settings.get(key) for key in PRESET_STYLE_KEYS
+        }
+        data["position"] = [geo.x(), geo.y()]
+        data["size"] = [geo.width(), geo.height()]
+        self.preset_store.save_preset(name, data)
+        self._refresh_preset_combo(select_name=name)
+
+    def _delete_preset(self) -> None:
+        name = self.preset_combo.currentText()
+        if not name:
+            return
+        if self.preset_store.delete_preset(name):
+            self._refresh_preset_combo()
 
     def _on_opacity_changed(self, value):
         self._current_settings["window_opacity"] = value
@@ -300,10 +460,23 @@ class SettingsDialog(QDialog):
         super().accept()
 
     def reject(self):
-        # Revert opacity change
-        original = self.settings_controller.get_settings()
+        # Restore the open-time snapshot. Style keys are written back with
+        # persist=True so memory AND disk revert — this fixes the pre-existing
+        # bug where cancelled edits were persisted by the next dialog OK.
+        for key in PRESET_STYLE_KEYS:
+            if key in self._snapshot:
+                self.settings_controller.update_setting(
+                    key, self._snapshot[key], persist=True
+                )
         if self._main_window and hasattr(self._main_window, "set_window_opacity"):
-            self._main_window.set_window_opacity(original.get("window_opacity", 100))
+            self._main_window.set_window_opacity(
+                self._snapshot.get("window_opacity", 100)
+            )
+        if self._main_window and hasattr(self._main_window, "set_bg_color"):
+            self._main_window.set_bg_color(self._snapshot.get("bg_color", "#FFFFFF"))
+        if self._main_window and hasattr(self._main_window, "apply_geometry"):
+            x, y, w, h = self._snapshot_geometry
+            self._main_window.apply_geometry(x, y, w, h)
         self.settings_controller.apply_settings_to_view()
         super().reject()
 
@@ -498,6 +671,7 @@ class MainWindow(QMainWindow):
         self.reading_state = ReadingState(app_dir / "reading_state.json")
         self.reader_core = ReaderCore()
         self.settings_controller = SettingsController(self.settings_store)
+        self.preset_store = PresetStore()
         self._current_file: Optional[Path] = None  # Track currently opened file
 
         # Reset auto-hide on each startup (opacity is restored from saved value)
@@ -507,6 +681,11 @@ class MainWindow(QMainWindow):
         self._frame = TransparentFrame()
         self._frame.setMouseTracking(True)
         self.setCentralWidget(self._frame)
+
+        # Apply persisted background color to the window frame
+        self._frame.set_bg_color(
+            QColor(self.settings_store.get().get("bg_color", "#FFFFFF"))
+        )
 
         # Main layout
         main_layout = QVBoxLayout(self._frame)
@@ -630,6 +809,25 @@ class MainWindow(QMainWindow):
         self._frame.set_opacity(opacity)
         self._frame.repaint()
         self.repaint()
+
+    def set_bg_color(self, color: str) -> None:
+        """Set the window frame background color (CSS-style hex string)."""
+        self._frame.set_bg_color(QColor(color))
+
+    def apply_geometry(self, x: int, y: int, w: int, h: int) -> None:
+        """Apply window geometry, clamped to the available screen area."""
+        screen = self.screen()
+        if screen is None:
+            screen = QGuiApplication.primaryScreen()
+        available = screen.availableGeometry()
+        cx, cy, cw, ch = clamp_to_screen(
+            x,
+            y,
+            w,
+            h,
+            (available.x(), available.y(), available.width(), available.height()),
+        )
+        self.setGeometry(cx, cy, cw, ch)
 
     def _check_mouse_position(self) -> None:
         """Check if mouse is outside the entire window (including title bar)."""
@@ -866,7 +1064,7 @@ class MainWindow(QMainWindow):
         # Prevent auto-hide while dialog is open
         self._dialog_open = True
         self._auto_hide_timer.stop()
-        dlg = SettingsDialog(self.settings_controller, self)
+        dlg = SettingsDialog(self.settings_controller, self.preset_store, self)
         if dlg.exec():
             # Dialog accepted - apply opacity from dialog's settings
             opacity = dlg._current_settings.get("window_opacity", 100)
