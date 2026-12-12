@@ -918,8 +918,9 @@ class MainWindow(QMainWindow):
         self._search_close_esc = QShortcut(QKeySequence(Qt.Key_Escape), self.search_bar)
         self._search_close_esc.activated.connect(self._close_search)
 
-        # Search triggers: Return re-searches when the text changed, the scope
-        # combo always re-searches, buttons navigate, close hides the bar.
+        # Search triggers: Return re-searches when the text changed and
+        # advances to the next match otherwise, the scope combo always
+        # re-searches, buttons navigate, close hides the bar.
         self.search_bar._query_edit.returnPressed.connect(self._on_search_return)
         self.search_bar._scope_combo.currentIndexChanged.connect(self._run_search)
         self.search_bar._prev_btn.clicked.connect(lambda: self._go_match(-1))
@@ -1077,8 +1078,16 @@ class MainWindow(QMainWindow):
                 self.reader_core.get_current_chapter_index(),
                 self._current_scroll_ratio(),
             )
+        # 文件可能在书签列表渲染与点击之间被删除：加载失败时保持 _current_file
+        # 与当前视图不变，不让异常抛进 Qt 槽（容错方式同 _restore_reading_state）。
+        try:
+            self.reader_core.load_txt(
+                path, chapter_pattern=self._get_chapter_pattern()
+            )
+        except Exception:
+            QMessageBox.warning(self, "无法打开该书", f"无法打开文件：\n{path}")
+            return
         self._current_file = path
-        self.reader_core.load_txt(path, chapter_pattern=self._get_chapter_pattern())
         count = self.reader_core.get_chapter_count()
 
         # Chapter to show: an explicit jump (bookmark) wins, otherwise the
@@ -1174,10 +1183,18 @@ class MainWindow(QMainWindow):
         self.search_bar._query_edit.selectAll()
 
     def _on_search_return(self) -> None:
-        """Return in the query edit: re-search if text changed, then jump."""
+        """Return in the query edit: re-search if text changed, then jump.
+
+        Spec: 回车=搜索/下一条，Shift+回车=上一条。查询文本未变且已有命中时，
+        Enter 前进到下一条（循环）；查询变化时重新搜索并锚定到当前可见位置
+        的第一处命中，然后跳转到该锚定命中。
+        """
         if self.search_bar.query() != self._search_query:
             self._run_search()
-        self._go_match(0)
+            self._go_match(0)  # jump to the freshly anchored match
+        elif self._matches:
+            # 查询未变且已有命中：Enter 前进到下一条（循环）
+            self._go_match(1)
 
     def _run_search(self) -> None:
         """Recompute matches for the current query/scope and update the counter."""
@@ -1276,6 +1293,8 @@ class MainWindow(QMainWindow):
         last_file = self.reading_state.get_last_file()
         if last_file:
             try:
+                # open_text_file 内部的 per-book 进度恢复与这里的 px 恢复并存，
+                # reading_state px 恢复的 QSingleShot 后排程后到为准（见 commit 40a20ce）。
                 self.open_text_file(last_file)
 
                 # Restore chapter index
@@ -1523,6 +1542,8 @@ class MainWindow(QMainWindow):
         """Jump to a bookmark, switching books first when necessary."""
         if not self._current_file or self._current_file != Path(book_path):
             self.open_text_file(Path(book_path), jump=(chapter_index, scroll_ratio))
+            # Cross-book jump also persists state, mirroring the same-book path
+            self._save_reading_state()
             return
         # Same book: jump within the current chapter list (clamped)
         count = self.reader_core.get_chapter_count()

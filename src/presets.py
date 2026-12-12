@@ -1,6 +1,5 @@
 from pathlib import Path
 import json
-from copy import deepcopy
 from typing import Any, Dict, List, Optional, Tuple
 
 from .app_paths import get_app_dir
@@ -159,8 +158,11 @@ class PresetStore:
         preset = self._presets().get(name)
         if preset is None:
             return None
-        # deep copy so callers can't mutate the stored preset
-        return deepcopy(preset)
+        # Sanitize at read: a hand-edited presets.json must never leak raw,
+        # possibly malformed values to callers at apply time. _sanitize_preset
+        # builds a fresh dict/lists, so the stored record stays unmutated and
+        # the caller cannot mutate the in-memory store either.
+        return _sanitize_preset(preset)
 
     def save_preset(self, name: str, data: Dict[str, Any]) -> None:
         # saving an existing name overwrites it
