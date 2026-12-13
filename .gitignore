@@ -22,6 +22,16 @@ dist/
 # Runtime / user-specific state
 reading_state.json
 settings.json
+progress.json
+presets.json
+library.json
+stats.json
+
+# Local book folder at repo root (copyrighted, stay out of the repo)
+TXT/
+
+# Rust build artifacts (assassin-core spike)
+rust/target/
 
 # Test artifacts
 test_import.txt

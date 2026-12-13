@@ -4,8 +4,6 @@ import json
 from pathlib import Path
 from typing import Any, Dict
 
-import pytest
-
 from src.reading_state import ReadingState
 
 

@@ -1,7 +1,7 @@
 import sys
-from pathlib import Path
+
 from src.settings_store import SettingsStore
-from src.reader import ReaderCore
+
 from src.app_paths import get_app_dir
 
 
@@ -16,7 +16,6 @@ def main():
     settings_path = app_dir / "settings.json"
     settings = SettingsStore(settings_path)
 
-    reader = ReaderCore()
     print("Minimal reader CLI for smoke test")
     print("Settings loaded:", settings.get())
 

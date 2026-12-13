@@ -127,7 +127,9 @@ def test_chapter_list_dialog():
     from PySide6.QtWidgets import QApplication
     from src.gui import ChapterListDialog
 
-    app = QApplication.instance() or QApplication([])
+    # Keep a module-level reference alive: a discarded QApplication can be
+    # garbage-collected and take the dialog down with it.
+    _app = QApplication.instance() or QApplication([])
 
     chapters = ["Chapter 1", "Chapter 2", "Chapter 3"]
     dialog = ChapterListDialog(chapters, 1)

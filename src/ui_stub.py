@@ -4,7 +4,6 @@ This module intentionally keeps imports local to avoid requiring PySide6
 at test/runtime time. The real UI will live here later.
 """
 
-from typing import Optional
 from .models import StyleSettings
 from .style import wrap_html_with_style
 
