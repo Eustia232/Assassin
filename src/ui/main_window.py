@@ -40,6 +40,7 @@ from ..reading_state import ReadingState
 from ..regex_rules import DEFAULT_CHAPTER_REGEX, list_rule_files, load_rule_pattern
 from ..settings_controller import SettingsController
 from ..settings_store import SettingsStore
+from ..stats import StatsStore
 from ..text_search import (
     SCOPE_BOOK,
     SCOPE_CHAPTER,
@@ -55,6 +56,7 @@ from .dialogs import (
     ChapterListDialog,
     RuleListDialog,
     SettingsDialog,
+    StatsDialog,
 )
 from .widgets import QtReaderView, SearchBar, TitleBar, TransparentFrame
 
@@ -82,6 +84,7 @@ class MainWindow(QMainWindow):
         self.preset_store = PresetStore()
         self.progress_store = ProgressStore()
         self.library_store = LibraryStore()
+        self.stats_store = StatsStore()
         self._current_file: Optional[Path] = None  # Track currently opened file
 
         # Reset auto-hide on each startup (opacity is restored from saved value)
@@ -214,6 +217,16 @@ class MainWindow(QMainWindow):
         # Always-on-top toggle (Ctrl+Y)
         self._shortcut_on_top = QShortcut(QKeySequence("Ctrl+Y"), self)
         self._shortcut_on_top.activated.connect(self.toggle_always_on_top)
+
+        # Reading statistics (Ctrl+D): 1 s beat accumulates, 30 s batch flush
+        self._stats_buffer_seconds: float = 0.0
+        self._stats_timer = QTimer(self)
+        self._stats_timer.setInterval(1000)
+        self._stats_timer.timeout.connect(self._stats_tick)
+        self._stats_timer.start()
+
+        self._shortcut_stats = QShortcut(QKeySequence("Ctrl+D"), self)
+        self._shortcut_stats.activated.connect(self.open_stats_dialog)
 
         # Bookmarks: T adds one at the current position, Ctrl+Shift+B lists all
         self._shortcut_add_bookmark = QShortcut(QKeySequence("Ctrl+T"), self)
@@ -881,6 +894,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         """Save reading state when window is closed."""
+        self._flush_stats()
         self._save_reading_state()
         super().closeEvent(event)
 
@@ -1020,6 +1034,47 @@ class MainWindow(QMainWindow):
             self.hide()
         else:
             self.show()
+
+    # ---- Reading statistics (Ctrl+D) ----
+
+    def _stats_active(self) -> bool:
+        """Reading counts while the window is up and the cursor is inside it.
+
+        A globally-hidden (auto-hidden) or minimized window must not
+        accumulate time, and neither should a session the mouse has left.
+        """
+        if not self.isVisible() or self.isMinimized():
+            return False
+        if self._dialog_open:
+            return False
+        return self.frameGeometry().contains(QCursor.pos())
+
+    def _stats_tick(self) -> None:
+        """1 s beat: accumulate in memory, flush to stats.json in batches."""
+        if self._stats_active():
+            self._stats_buffer_seconds += 1.0
+        if self._stats_buffer_seconds >= 30.0:
+            self._flush_stats()
+
+    def _flush_stats(self) -> None:
+        """Persist the accumulated seconds to the stats store."""
+        if self._stats_buffer_seconds <= 0:
+            return
+        self.stats_store.record_seconds(self._current_file, self._stats_buffer_seconds)
+        self._stats_buffer_seconds = 0.0
+
+    def open_stats_dialog(self) -> None:
+        """Show reading statistics (Ctrl+D)."""
+        self._flush_stats()
+        summary = self.stats_store.summary()
+
+        self._dialog_open = True
+        self._auto_hide_timer.stop()
+
+        dlg = StatsDialog(summary, self.library_store, self)
+        dlg.exec()
+
+        self._dialog_open = False
 
 def run_app():
     app = QApplication.instance() or QApplication([])

@@ -285,6 +285,7 @@ class SettingsDialog(QDialog):
             "<tr><td class='key'>Ctrl+Shift+T</td><td>书签列表（双击跳转，跨书自动切书）</td></tr>"
             "<tr><td class='key'>Ctrl+B</td><td>显示 / 隐藏窗口（全局热键，固定不可自定义）</td></tr>"
             "<tr><td class='key'>Ctrl+Y</td><td>窗口置顶开关（记住偏好）</td></tr>"
+            "<tr><td class='key'>Ctrl+D</td><td>阅读统计（今天 / 最近 7 天 / 总计 + 书目排行）</td></tr>"
             "</table>"
             "<p>自动隐藏：开启后鼠标离开窗口即隐藏（常规页可设置）。</p>"
             "</body></html>"
@@ -645,3 +646,69 @@ class BookListDialog(QDialog):
         if item is None or not (item.flags() & Qt.ItemIsEnabled):
             return None
         return str(self._rows[row].get("path", ""))
+
+
+class StatsDialog(QDialog):
+    """Reading statistics: today / trailing week / total + per-book ranking.
+
+    ``summary`` is ``StatsStore.summary()``; book titles resolve through the
+    library store, falling back to the file name for unregistered books.
+    """
+
+    def __init__(self, summary: Dict[str, Any], library_store: Any, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("阅读统计")
+        self.setMinimumSize(420, 320)
+
+        layout = QVBoxLayout(self)
+
+        def _minutes(seconds: Any) -> str:
+            return f"{float(seconds) / 60:.1f}"
+
+        today = _minutes(summary.get("today_seconds", 0.0))
+        week = _minutes(summary.get("week_seconds", 0.0))
+        total = _minutes(summary.get("total_seconds", 0.0))
+
+        rows = []
+        for book in summary.get("books", [])[:10]:
+            path = str(book.get("path", ""))
+            meta = library_store.get_book(Path(path)) if path else None
+            title = str((meta or {}).get("title") or Path(path).stem or path)
+            rows.append(
+                f"<tr><td>{title}</td>"
+                f"<td style='text-align: right;'>{_minutes(book.get('seconds', 0.0))} 分钟</td></tr>"
+            )
+
+        table = ""
+        if rows:
+            table = (
+                "<h3>书目排行（Top 10）</h3>"
+                "<table cellpadding='4'>"
+                "<tr><td style='font-weight: bold;'>书名</td>"
+                "<td style='font-weight: bold;'>累计时长</td></tr>"
+                + "".join(rows)
+                + "</table>"
+            )
+
+        self.browser = QTextBrowser()
+        self.browser.setOpenExternalLinks(False)
+        self.browser.setHtml(
+            "<html><head><style>"
+            "body { font-size: 13px; }"
+            "h3 { margin-bottom: 4px; }"
+            "td { padding: 3px 10px; }"
+            "</style></head><body>"
+            "<h3>阅读时长</h3>"
+            "<table cellpadding='4'>"
+            f"<tr><td>今天</td><td style='font-weight: bold;'>{today} 分钟</td></tr>"
+            f"<tr><td>最近 7 天</td><td style='font-weight: bold;'>{week} 分钟</td></tr>"
+            f"<tr><td>总计</td><td style='font-weight: bold;'>{total} 分钟</td></tr>"
+            "</table>"
+            + table
+            + "</body></html>"
+        )
+        layout.addWidget(self.browser)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok)
+        buttons.accepted.connect(self.accept)
+        layout.addWidget(buttons)
