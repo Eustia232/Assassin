@@ -47,7 +47,7 @@
 - `src/ui/dialogs.py`：`ChapterListDialog`、`RuleListDialog`、`SettingsDialog`、`AddBookmarkDialog`、`BookmarkListDialog`（+ 新增 `BookListDialog`、`StatsDialog`）。
 - `src/ui/main_window.py`：`MainWindow`、`run_app`。
 - `src/gui.py`：`from .ui.main_window import MainWindow, run_app`（+ 兼容再导出）。
-- 顺手消除 8 处重复的"渲染当前章 + apply_style + 刷新标题"四连，提取 `_reload_chapter_view()`。
+- 顺手消除 7 处重复的"渲染当前章 + apply_style + 刷新标题"四连，提取 `_reload_chapter_view()`。
 
 ### 2. 搜索缓存
 

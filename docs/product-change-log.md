@@ -33,10 +33,10 @@
 - 提取重复 7 处的"渲染当前章 + 应用样式 + 刷新标题"四连为 `MainWindow._reload_chapter_view()`
 - 全部 75+ 单测保持绿；离屏实例化 MainWindow 冒烟通过
 
-### perf: Whole-book search 4.5x faster per keystroke
+### perf: Whole-book search ~3.6x faster per keystroke
 - 全书搜索引入逐章小写缓存（`build_lowered_cache`，开书/换章节规则时重建），不再每次按键对全书 `str.lower()`
-- 实测 2.8MB / 107 章真书：全书搜索 21.3 ms/键 → 4.7 ms/键；输入即搜模式下大书跟手
-- 结果与无缓存路径逐位一致（单测覆盖中英混合、跨章命中、陈旧缓存回退）
+- 实测 2.8MB / 107 章真书（20 次均值）：全书搜索 11.5 ms/键 → 3.2 ms/键；输入即搜模式下大书跟手
+- 结果与无缓存路径逐位一致（单测覆盖中英混合、跨章命中、陈旧缓存回退）；提速完全来自缓存，语言无关（Rust 对比见 Rust spike 条目）
 
 ### chore: Repo hygiene
 - `.gitignore` 补运行时文件（`progress.json` / `presets.json` / `library.json` / `stats.json` / `TXT/` / `rust/target/`）

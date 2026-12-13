@@ -340,8 +340,16 @@ class MainWindow(QMainWindow):
             self.setGeometry(geo)
 
     def toggle_always_on_top(self) -> None:
-        """Ctrl+Y: toggle always-on-top and persist the preference."""
-        on_top = not bool(self.settings_store.get().get("window_on_top", False))
+        """Ctrl+Y: toggle always-on-top and persist the preference.
+
+        Reads the controller's in-memory settings, not the store: the store
+        only receives update_setting writes after the 200 ms debounce, so a
+        quick double-press must see the controller's immediate value or the
+        second press would compute the same on_top=True again.
+        """
+        on_top = not bool(
+            self.settings_controller.get_settings().get("window_on_top", False)
+        )
         self._apply_always_on_top(on_top)
         self.settings_controller.update_setting("window_on_top", on_top)
 
