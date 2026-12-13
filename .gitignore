@@ -50,3 +50,6 @@ test_import.txt
 # Local books (copyrighted, stay out of the repo)
 assets/*.txt
 !assets/welcome.txt
+
+# Superpowers scratch (workspaces, review packages, screenshots)
+.superpowers/
