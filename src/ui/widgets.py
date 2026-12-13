@@ -21,6 +21,10 @@ from ..text_search import SCOPE_BOOK, SCOPE_CHAPTER  # noqa: F401  (re-export)
 class QtReaderView:
     def __init__(self, parent: Optional[QWidget] = None):
         self.widget = QTextBrowser(parent)
+        # Reading inset: Qt's rich-text engine ignores `body { padding }`,
+        # so the breathing room around the text comes from the document
+        # margin instead of the CSS.
+        self.widget.document().setDocumentMargin(14)
         self._inner_html = ""
 
     def set_content(self, inner_html: str) -> None:
@@ -162,6 +166,7 @@ class TitleBar(QWidget):
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
+        self.setObjectName("titleBar")
         self.setFixedHeight(30)
         self._drag_pos: Optional[QPoint] = None
 
@@ -169,10 +174,14 @@ class TitleBar(QWidget):
         layout.setContentsMargins(10, 0, 5, 0)
         layout.setSpacing(5)
 
+        # Book name (bold) — progress lives in the muted status label
         self.title_label = QLabel("Reader")
-        self.title_label.setStyleSheet("font-weight: bold; color: #333;")
         layout.addWidget(self.title_label)
         layout.addStretch()
+
+        self.status_label = QLabel("")
+        self.status_label.setObjectName("titleStatus")
+        layout.addWidget(self.status_label)
 
         # Always-on-top button
         self.pin_btn = QPushButton("顶")
@@ -230,6 +239,7 @@ class SearchBar(QWidget):
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
+        self.setObjectName("searchBar")
         layout = QHBoxLayout(self)
         layout.setContentsMargins(6, 4, 6, 4)
         layout.setSpacing(6)
@@ -246,18 +256,17 @@ class SearchBar(QWidget):
         self._count_label = QLabel("0/0")
         layout.addWidget(self._count_label)
 
-        self._prev_btn = QPushButton("上一个")
+        self._prev_btn = QPushButton("‹")
+        self._prev_btn.setToolTip("上一个匹配（Shift+Enter / Shift+F3）")
         layout.addWidget(self._prev_btn)
 
-        self._next_btn = QPushButton("下一个")
+        self._next_btn = QPushButton("›")
+        self._next_btn.setToolTip("下一个匹配（Enter / F3）")
         layout.addWidget(self._next_btn)
 
         # Same frameless style as the TitleBar close button
-        self._close_btn = QPushButton("关闭")
-        self._close_btn.setStyleSheet(
-            "QPushButton { border: none; background: transparent; } "
-            "QPushButton:hover { background: #e81123; color: white; }"
-        )
+        self._close_btn = QPushButton("×")
+        self._close_btn.setToolTip("关闭搜索并清除高亮（Esc）")
         layout.addWidget(self._close_btn)
 
     def query(self) -> str:

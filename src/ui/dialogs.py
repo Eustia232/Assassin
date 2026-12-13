@@ -31,12 +31,26 @@ from PySide6.QtWidgets import (
 from ..presets import PRESET_STYLE_KEYS, clamp_to_screen
 
 
+def _localize_buttons(box: QDialogButtonBox) -> None:
+    """Force Chinese captions on standard buttons (locale-independent)."""
+    for role, text in (
+        (QDialogButtonBox.StandardButton.Ok, "确定"),
+        (QDialogButtonBox.StandardButton.Cancel, "取消"),
+        (QDialogButtonBox.StandardButton.Yes, "是"),
+        (QDialogButtonBox.StandardButton.No, "否"),
+    ):
+        button = box.button(role)
+        if button is not None:
+            button.setText(text)
+
+
+
 class ChapterListDialog(QDialog):
     """Dialog to display and select chapters."""
 
     def __init__(self, chapters: list[str], current_index: int, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Chapter List")
+        self.setWindowTitle("章节列表")
         self.resize(400, 500)
 
         layout = QVBoxLayout(self)
@@ -63,6 +77,7 @@ class ChapterListDialog(QDialog):
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
+        _localize_buttons(buttons)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
@@ -75,7 +90,7 @@ class RuleListDialog(QDialog):
 
     def __init__(self, rules: list[str], current_index: int, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Chapter Rules")
+        self.setWindowTitle("章节规则")
         self.resize(360, 420)
 
         layout = QVBoxLayout(self)
@@ -102,6 +117,7 @@ class RuleListDialog(QDialog):
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
+        _localize_buttons(buttons)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
@@ -145,14 +161,14 @@ class SettingsDialog(QDialog):
             self._current_settings.get("font_family", "Noto Sans")
         )
         self.font_combo.currentTextChanged.connect(self._on_font_changed)
-        form.addRow("Font:", self.font_combo)
+        form.addRow("字体:", self.font_combo)
 
         # Font size
         self.size_spin = QSpinBox()
         self.size_spin.setRange(8, 72)
         self.size_spin.setValue(self._current_settings.get("font_size", 18))
         self.size_spin.valueChanged.connect(self._on_size_changed)
-        form.addRow("Size:", self.size_spin)
+        form.addRow("字号:", self.size_spin)
 
         # Line height
         self.line_height_spin = QDoubleSpinBox()
@@ -163,21 +179,21 @@ class SettingsDialog(QDialog):
             float(self._current_settings.get("line_height", 1.3))
         )
         self.line_height_spin.valueChanged.connect(self._on_line_height_changed)
-        form.addRow("Line Height:", self.line_height_spin)
+        form.addRow("行距:", self.line_height_spin)
 
         # Text color
         self.text_color_btn = QPushButton()
         self._text_color = self._current_settings.get("text_color", "#111111")
         self._update_color_button(self.text_color_btn, self._text_color)
         self.text_color_btn.clicked.connect(self._pick_text_color)
-        form.addRow("Text Color:", self.text_color_btn)
+        form.addRow("文字颜色:", self.text_color_btn)
 
         # Background color (window frame background, live preview)
         self.bg_color_btn = QPushButton()
         self._bg_color = self._current_settings.get("bg_color", "#FFFFFF")
         self._update_color_button(self.bg_color_btn, self._bg_color)
         self.bg_color_btn.clicked.connect(self._pick_bg_color)
-        form.addRow("Background Color:", self.bg_color_btn)
+        form.addRow("背景颜色:", self.bg_color_btn)
 
         # Window opacity control (0.1-100)
         opacity_layout = QHBoxLayout()
@@ -191,15 +207,15 @@ class SettingsDialog(QDialog):
         self.opacity_label = QLabel(f"{self.opacity_spin.value():.1f}%")
         self.opacity_label.setMinimumWidth(50)
         opacity_layout.addWidget(self.opacity_label)
-        form.addRow("Window Opacity:", opacity_layout)
+        form.addRow("窗口透明度:", opacity_layout)
 
         # Auto-hide on mouse leave checkbox
-        self.auto_hide_checkbox = QCheckBox("Hide window when mouse leaves")
+        self.auto_hide_checkbox = QCheckBox("鼠标离开窗口时自动隐藏")
         self.auto_hide_checkbox.setChecked(
             self._current_settings.get("auto_hide_enabled", False)
         )
         self.auto_hide_checkbox.stateChanged.connect(self._on_auto_hide_changed)
-        form.addRow("Auto-hide:", self.auto_hide_checkbox)
+        form.addRow("自动隐藏:", self.auto_hide_checkbox)
 
         # Presets area (group inside the 常规 tab)
         presets_group = QGroupBox("预设")
@@ -228,7 +244,7 @@ class SettingsDialog(QDialog):
         general_layout.addWidget(presets_group)
 
         # Preview area
-        preview_label = QLabel("Preview:")
+        preview_label = QLabel("预览:")
         general_layout.addWidget(preview_label)
         self.preview = QTextBrowser()
         self.preview.setMaximumHeight(100)
@@ -243,6 +259,7 @@ class SettingsDialog(QDialog):
 
         # Buttons
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        _localize_buttons(buttons)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
@@ -479,6 +496,7 @@ class AddBookmarkDialog(QDialog):
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
+        _localize_buttons(buttons)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
@@ -524,6 +542,7 @@ class BookmarkListDialog(QDialog):
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
+        _localize_buttons(buttons)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
@@ -607,6 +626,7 @@ class BookListDialog(QDialog):
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
+        _localize_buttons(buttons)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)

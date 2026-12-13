@@ -52,10 +52,13 @@ def build_css(style: Union[StyleSettings, dict]) -> str:
         size = 200
 
     # Do not apply background color to the document body here — keep the
-    # text area visually independent from the window background (transparent)
+    # text area visually independent from the window background (transparent).
+    # Note: Qt's rich-text engine ignores `body { padding }`; the reading
+    # inset comes from QTextDocument.setDocumentMargin (QtReaderView).
     css = (
         f"body {{ font-family: '{font}'; font-size: {size}px; line-height: {line_height}; "
-        f"color: {text_color}; background-color: transparent; padding: 12px; }}"
+        f"color: {text_color}; background-color: transparent; }}"
+        " h2 { margin-top: 0; margin-bottom: 10px; }"
     )
     return css
 

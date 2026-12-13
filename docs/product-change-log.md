@@ -1,5 +1,18 @@
 # Product Change Log
 
+## 2026-12-13（晚）
+
+### feat: themed app chrome（界面美化）
+- 新增全局 chrome 主题（`src/ui/theme.py`，零新依赖）：按钮圆角 hover 芯片、输入框 focus 描边、列表/分组框/滚动条统一风格；**明暗自动跟随背景色**——深色背景预设自动得到深色标题栏与深色对话框（亮度派生，无需新设置项）
+- 标题栏改为两级显示：书名（加粗）+ 章节进度（弱化灰），替代原来"Reader - [1/107] 0% | 文件名"的拥挤单行
+- 搜索条紧凑化：上一个/下一个/关闭 → 圆形 ‹ › ×（带 tooltip），输入框圆角 focus 高亮
+- 对话框全面中文化：Font/Size/Line Height 等表单标签、章节列表/规则对话框标题、确定/取消按钮文案；消息框文案中文化
+- 阅读区排版：正文四周留白（`QTextDocument.setDocumentMargin(14)`——Qt 富文本引擎忽略 `body { padding }`，走引擎级边距），章节标题与正文拉开间距
+- 全部 19 个主题纯逻辑测试（亮度派生/QSS 构建）+ 既有 108 测试全绿；offscreen 截图自查通过
+
+### fix: settings 对话框预览崩溃（拆分遗留 bug）
+- `SettingsDialog._update_preview` 里 `from .style import ...` 是拆分 gui.py 前的相对导入，在 `src/ui/` 包内指向不存在的 `src.ui.style`，打开设置即崩——offscreen 截图验证时发现，已改 `from ..style import`，补回归测试（构造 SettingsDialog 并断言预览渲染）
+
 ## 2026-12-13（夜班批次）
 
 ### feat: Rust assassin-core spike（解析+搜索移植）与评估

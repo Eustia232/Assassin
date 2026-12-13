@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 from ..app_paths import get_app_dir, get_data_dir
 from ..auto_scroll import AutoScroller
 from ..hotkey_manager import HotkeyManager
+from .theme import build_app_qss, is_dark_color
 from ..library import LibraryStore, build_book_rows
 from ..presets import PresetStore, clamp_to_screen
 from ..progress import ProgressStore
@@ -314,6 +315,8 @@ class MainWindow(QMainWindow):
             self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
         if not self._current_file:
             self._show_welcome_message()
+        # Chrome theme for the restored background color
+        self._apply_theme()
 
     def set_window_opacity(self, opacity_percent: float) -> None:
         """Set window background opacity (0-100). Text remains opaque."""
@@ -326,6 +329,17 @@ class MainWindow(QMainWindow):
     def set_bg_color(self, color: str) -> None:
         """Set the window frame background color (CSS-style hex string)."""
         self._frame.set_bg_color(QColor(color))
+        # Chrome (title bar / search bar / dialogs) follows the background's
+        # lightness so a dark reading theme gets dark chrome.
+        self._apply_theme()
+
+    def _apply_theme(self) -> None:
+        """Apply the application-wide chrome theme for the current bg color."""
+        app = QApplication.instance()
+        if app is None:
+            return
+        bg = self.settings_store.get().get("bg_color", "#FFFFFF")
+        app.setStyleSheet(build_app_qss(is_dark_color(bg)))
 
     def _apply_always_on_top(self, on_top: bool) -> None:
         """Apply the WindowStaysOnTopHint flag, preserving window geometry.
@@ -447,9 +461,10 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(100, lambda: self._set_scroll_ratio(target_ratio))
 
     def _update_title_bar(self) -> None:
-        """Update title bar with file name, chapter info, and scroll percentage."""
+        """Update title bar: bold book name + muted chapter/scroll status."""
         if not self._current_file:
-            self._title_bar.title_label.setText("Reader")
+            self._title_bar.title_label.setText("<b>Reader</b>")
+            self._title_bar.status_label.setText("")
             return
         total = self.reader_core.get_chapter_count()
         current = (
@@ -464,14 +479,13 @@ class MainWindow(QMainWindow):
         else:
             percentage = 100  # Content fits without scrolling
 
+        self._title_bar.title_label.setText(f"<b>{self._current_file.stem}</b>")
         if total > 1:
-            self._title_bar.title_label.setText(
-                f"Reader - [{current}/{total}] {percentage}% | {self._current_file.name}"
+            self._title_bar.status_label.setText(
+                f"[{current}/{total}] {percentage}%"
             )
         else:
-            self._title_bar.title_label.setText(
-                f"Reader - {percentage}% | {self._current_file.name}"
-            )
+            self._title_bar.status_label.setText(f"{percentage}%")
 
     def _reload_chapter_view(self) -> None:
         """Render the current chapter and re-apply style + title bar text.
@@ -810,8 +824,8 @@ class MainWindow(QMainWindow):
         if not rules:
             QMessageBox.information(
                 self,
-                "Chapter Rules",
-                "No rule files found in assets/regex.",
+                "章节规则",
+                "assets/regex 目录下没有规则文件。",
             )
             return
 
@@ -841,8 +855,8 @@ class MainWindow(QMainWindow):
                     )
                     QMessageBox.warning(
                         self,
-                        "Chapter Rules",
-                        "Selected rule is invalid or empty. Falling back to default rule.",
+                        "章节规则",
+                        "所选规则无效或为空，已回退到默认规则。",
                     )
                     pattern = DEFAULT_CHAPTER_REGEX
                     if selected != "默认.txt":
