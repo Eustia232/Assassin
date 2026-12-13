@@ -1,6 +1,46 @@
 # Product Change Log
 
-## 2026-12-13
+## 2026-12-13（夜班批次）
+
+### feat: Rust assassin-core spike（解析+搜索移植）与评估
+- 新增独立 crate `rust/assassin-core`：把 `src/parser.py`（分章）与 `src/text_search.py`（全书搜索）移植成 Rust，含 20 个移植测试；**未接入** Python 构建链（原因见评估文档：Windows exe 无法本机交叉构建）
+- 真书等价性验证：2.8MB CRLF 书上与 Python 产出**逐字一致**的章节列表（107 章）与一致的搜索命中（"人类" 927 处）；最大的坑是 Python 文本模式的 universal-newline 转换，不补齐则所有偏移漂移
+- 性能实测给出诚实结论：带缓存的子串搜索两侧打平（3.2 vs 3.1 ms/次）——**之前 4.5× 的提速来自缓存，不是语言**；分章 fancy-regex 反而慢于 Python `re`（look-around 需回溯引擎）。Rust 的真正收益在整体重写（体积/启动/内存），不在字符串扫描
+- 完整分析（GUI 框架对比、PyO3 路线图、语义差异清单）：`docs/plans/2026-12-13-rust-core-port-evaluation.md`
+
+### feat: Book library dialog (Ctrl+L) with progress display
+- 新增 `Ctrl+L` 书库列表（托盘菜单同步入口）：双击/回车打开书目，每行显示书名与已读百分比（`library.json` 登记的书按最近打开时间排序，文件已删除的行灰化不可点）
+- 每次成功打开一本书都会登记/刷新 `library.json` 的 `last_opened` 时间戳，书库顺序即最近阅读顺序；"从书库移除"按钮可把书从列表里去掉（不动文件）
+- 打开大书更快：书名嗅探从"整本解析"改为只读文件头 64KB，且嗅探不到标题时用文件名兜底（此前会显示无意义的 "Part 1"）
+- 设计与取舍见 `docs/plans/2026-12-13-night-shift-design.md`（上批次明确推迟的书库 UI，本批次接线）
+
+### feat: Auto-scroll mode with S toggle and +/- speed control
+- `S` 开关自动滚动（编辑框聚焦时按 S 不触发，不会劫持输入）；速度默认 40 px/s，`+`/`-`（含 `=`）每次 ±10 并持久化到 `settings.json`
+- 滚到章末自动跳下一章继续滚（挂机连读）；最后一章末尾自动停；窗口隐藏/最小化/对话框或搜索条打开时暂停计时，不丢状态
+- 步进采用亚像素累积（`src/auto_scroll.py` 纯逻辑，带单测）：慢速下每 100ms 一个 tick 也能匀速前进
+
+### feat: Always-on-top toggle (Ctrl+Y) persisted in settings
+- `Ctrl+Y` 或标题栏"顶"按钮切换窗口置顶；Qt 重建原生窗口会丢几何，切换前后保存/恢复窗口位置大小，浮窗不会跳位
+- 偏好写入 `settings.json` 的 `window_on_top`，重启自动恢复
+
+### feat: Reading time statistics (Ctrl+D)
+- 新增阅读时长统计：`Ctrl+D` 打开对话框，显示今天 / 最近 7 天 / 总计分钟数 + 按书累计排行（书名优先取书库登记）
+- 计时口径（有意保守）：窗口可见 + 非最小化 + 鼠标在窗口内才计时；全局热键隐藏后不涨数字
+- 内存累计、每 30 秒批量落盘 `stats.json`（原子写），关窗时兜底落盘；坏文件容忍
+
+### refactor: Split gui.py monolith into src/ui package (no behavior change)
+- `src/gui.py` 1671 行巨石拆为 `src/ui/` 包：`widgets.py`（阅读视图/透明框/标题栏/搜索条）、`dialogs.py`（5 个对话框）、`main_window.py`（MainWindow + 入口）；`src/gui.py` 变纯兼容 shim，`main.py` 与既有测试零改动
+- 提取重复 7 处的"渲染当前章 + 应用样式 + 刷新标题"四连为 `MainWindow._reload_chapter_view()`
+- 全部 75+ 单测保持绿；离屏实例化 MainWindow 冒烟通过
+
+### perf: Whole-book search 4.5x faster per keystroke
+- 全书搜索引入逐章小写缓存（`build_lowered_cache`，开书/换章节规则时重建），不再每次按键对全书 `str.lower()`
+- 实测 2.8MB / 107 章真书：全书搜索 21.3 ms/键 → 4.7 ms/键；输入即搜模式下大书跟手
+- 结果与无缓存路径逐位一致（单测覆盖中英混合、跨章命中、陈旧缓存回退）
+
+### chore: Repo hygiene
+- `.gitignore` 补运行时文件（`progress.json` / `presets.json` / `library.json` / `stats.json` / `TXT/` / `rust/target/`）
+- 修复 6 个 ruff 存量告警（未用导入/变量）；提交用户新增的章节规则 `assets/regex/人类衰退之后（全集）.txt`
 
 ### feat: Live search-as-you-type; bookmark shortcuts Ctrl+T / Ctrl+Shift+T
 - Search now runs as you type (textChanged + 150ms debounce): the counter and current-chapter highlight preview follow the input, so results can no longer lag one Enter behind an IME-committed query (the earlier next-event-loop-pass deferral did not survive real Windows IME timing)

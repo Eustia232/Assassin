@@ -2,16 +2,19 @@
 
 from .ui.dialogs import (
     AddBookmarkDialog,
+    BookListDialog,
     BookmarkListDialog,
     ChapterListDialog,
     RuleListDialog,
     SettingsDialog,
+    StatsDialog,
 )
 from .ui.main_window import MainWindow, run_app
 from .ui.widgets import QtReaderView, SearchBar, TitleBar, TransparentFrame
 
 __all__ = [
     "AddBookmarkDialog",
+    "BookListDialog",
     "BookmarkListDialog",
     "ChapterListDialog",
     "MainWindow",
@@ -19,6 +22,7 @@ __all__ = [
     "RuleListDialog",
     "SearchBar",
     "SettingsDialog",
+    "StatsDialog",
     "TitleBar",
     "TransparentFrame",
     "run_app",
