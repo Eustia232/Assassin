@@ -33,7 +33,13 @@ from ..reading_state import ReadingState
 from ..regex_rules import DEFAULT_CHAPTER_REGEX, list_rule_files, load_rule_pattern
 from ..settings_controller import SettingsController
 from ..settings_store import SettingsStore
-from ..text_search import SCOPE_BOOK, SCOPE_CHAPTER, TextMatch, find_matches
+from ..text_search import (
+    SCOPE_BOOK,
+    SCOPE_CHAPTER,
+    TextMatch,
+    build_lowered_cache,
+    find_matches,
+)
 
 from .dialogs import (
     AddBookmarkDialog,
@@ -124,6 +130,9 @@ class MainWindow(QMainWindow):
         main_layout.addWidget(self.search_bar)
         self.search_bar.hide()
         self._matches: List[TextMatch] = []
+        # Per-chapter lowercase cache for whole-book search; rebuilt whenever
+        # chapters are re-parsed (book open / rule switch). See text_search.
+        self._lowered_cache: List[str] = []
         self._match_pos: int = 0
         self._search_query: str = ""  # Query the current _matches were found with
         self._search_bar_active = False  # Pauses auto-hide while the bar is open
@@ -315,6 +324,7 @@ class MainWindow(QMainWindow):
         except Exception:
             QMessageBox.warning(self, "无法打开该书", f"无法打开文件：\n{path}")
             return
+        self._lowered_cache = build_lowered_cache(self.reader_core.chapters)
         self._current_file = path
         count = self.reader_core.get_chapter_count()
 
@@ -461,7 +471,11 @@ class MainWindow(QMainWindow):
         self._search_query = query
         current = self.reader_core.get_current_chapter_index()
         self._matches = find_matches(
-            self.reader_core.chapters, query, scope, current
+            self.reader_core.chapters,
+            query,
+            scope,
+            current,
+            lowered_texts=self._lowered_cache,
         )
         # Re-anchor to the first match from the visible chapter onwards
         self._match_pos = 0
@@ -476,7 +490,13 @@ class MainWindow(QMainWindow):
             hint = ""
             if scope == SCOPE_CHAPTER and query:
                 book_count = len(
-                    find_matches(self.reader_core.chapters, query, SCOPE_BOOK, current)
+                    find_matches(
+                        self.reader_core.chapters,
+                        query,
+                        SCOPE_BOOK,
+                        current,
+                        lowered_texts=self._lowered_cache,
+                    )
                 )
                 if book_count:
                     hint = f"（全书{book_count}处）"
@@ -680,6 +700,7 @@ class MainWindow(QMainWindow):
                         selected = "默认.txt"
                 if self._current_file:
                     self.reader_core.load_txt(self._current_file, chapter_pattern=pattern)
+                    self._lowered_cache = build_lowered_cache(self.reader_core.chapters)
                     self._reload_chapter_view()
                     self.reader_view.widget.verticalScrollBar().setValue(0)
                     self.reading_state.reset_position(self._current_file)
