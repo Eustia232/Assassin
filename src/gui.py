@@ -1192,6 +1192,12 @@ class MainWindow(QMainWindow):
         Enter 前进到下一条（循环）；查询变化时重新搜索并锚定到当前可见位置
         的第一处命中，然后跳转到该锚定命中。
         """
+        # IME 兼容：中文输入法用回车提交预编辑串时，returnPressed 可能在
+        # 提交串写入 text() 之前触发，导致读到上一次的查询（结果滞后一次
+        # 输入）。延迟到下一轮事件循环再读，保证输入法提交事件先被处理。
+        QTimer.singleShot(0, self._process_search_return)
+
+    def _process_search_return(self) -> None:
         if self.search_bar.query() != self._search_query:
             self._run_search()
             self._go_match(0)  # jump to the freshly anchored match

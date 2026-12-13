@@ -6,6 +6,7 @@
 - Searching a word with no hits in the current chapter (default scope) now clears the previous query's highlights instead of leaving them on screen next to a `0/0` counter, which looked like it was still searching the previous input
 - The counter shows a hint (`0/0（全书N处）`) when the word exists elsewhere in the book under the whole-book scope
 - Scroll position is preserved when the plain view is re-rendered
+- Fixed search results lagging one Enter behind the input with a Chinese IME: the Enter that commits the composition fired `returnPressed` before the committed string landed in the edit, so the previous query was searched; the handler now reads the query on the next event-loop pass, after the IME commit event has been processed
 
 ## 2026-12-12
 
