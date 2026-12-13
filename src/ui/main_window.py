@@ -1,0 +1,859 @@
+"""MainWindow orchestration and the application entry point."""
+
+from pathlib import Path
+from typing import List, Optional, Tuple
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import (
+    QAction,
+    QColor,
+    QCursor,
+    QGuiApplication,
+    QIcon,
+    QKeySequence,
+    QShortcut,
+)
+from PySide6.QtWidgets import (
+    QApplication,
+    QFileDialog,
+    QMenu,
+    QMessageBox,
+    QMainWindow,
+    QSizePolicy,
+    QSystemTrayIcon,
+    QVBoxLayout,
+)
+
+from ..app_paths import get_app_dir, get_data_dir
+from ..hotkey_manager import HotkeyManager
+from ..presets import PresetStore, clamp_to_screen
+from ..progress import ProgressStore
+from ..reader import ReaderCore, render_chapter_html
+from ..reading_state import ReadingState
+from ..regex_rules import DEFAULT_CHAPTER_REGEX, list_rule_files, load_rule_pattern
+from ..settings_controller import SettingsController
+from ..settings_store import SettingsStore
+from ..text_search import SCOPE_BOOK, SCOPE_CHAPTER, TextMatch, find_matches
+
+from .dialogs import (
+    AddBookmarkDialog,
+    BookmarkListDialog,
+    ChapterListDialog,
+    RuleListDialog,
+    SettingsDialog,
+)
+from .widgets import QtReaderView, SearchBar, TitleBar, TransparentFrame
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, settings_path: Optional[Path] = None):
+        super().__init__()
+        self.setWindowTitle("Reader")
+        self.resize(900, 600)
+        self.setMinimumSize(200, 100)
+        self.setMouseTracking(True)
+
+        # Frameless window with transparent background
+        self.setWindowFlags(Qt.FramelessWindowHint | Qt.Window)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+
+        app_dir = get_app_dir()
+        if settings_path is None:
+            settings_path = app_dir / "settings.json"
+
+        self.settings_store = SettingsStore(settings_path)
+        self.reading_state = ReadingState(app_dir / "reading_state.json")
+        self.reader_core = ReaderCore()
+        self.settings_controller = SettingsController(self.settings_store)
+        self.preset_store = PresetStore()
+        self.progress_store = ProgressStore()
+        self._current_file: Optional[Path] = None  # Track currently opened file
+
+        # Reset auto-hide on each startup (opacity is restored from saved value)
+        self.settings_store.save({"auto_hide_enabled": False}, debounce_ms=0)
+
+        # Transparent frame as central widget
+        self._frame = TransparentFrame()
+        self._frame.setMouseTracking(True)
+        self.setCentralWidget(self._frame)
+
+        # Apply persisted background color to the window frame
+        self._frame.set_bg_color(
+            QColor(self.settings_store.get().get("bg_color", "#FFFFFF"))
+        )
+
+        # Main layout
+        main_layout = QVBoxLayout(self._frame)
+        main_layout.setContentsMargins(1, 1, 1, 1)  # Thin border
+        main_layout.setSpacing(0)
+
+        # Custom title bar
+        self._title_bar = TitleBar()
+        main_layout.addWidget(self._title_bar)
+        # Title-bar 📌 button opens the bookmark list dialog
+        self._title_bar.bookmark_btn.clicked.connect(self._open_bookmark_list)
+
+        # Reader view (main content area)
+        self.reader_view = QtReaderView()
+        self.reader_view.widget.setMouseTracking(True)
+        # Hide scrollbars but keep scrolling enabled
+        self.reader_view.widget.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.reader_view.widget.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        # Make text browser background transparent, ensure viewport is also transparent
+        self.reader_view.widget.setStyleSheet(
+            "QTextBrowser { background: transparent; border: none; }"
+            "QTextBrowser > QWidget { background: transparent; }"
+        )
+        # Ensure the viewport is transparent
+        viewport = self.reader_view.widget.viewport()
+        if viewport:
+            viewport.setAutoFillBackground(False)
+        main_layout.addWidget(self.reader_view.widget, stretch=1)
+
+        # Prevent content-dependent minimum width from QTextBrowser
+        self.reader_view.widget.setSizePolicy(
+            QSizePolicy.Ignored, QSizePolicy.Preferred
+        )
+        self.reader_view.widget.setMinimumWidth(0)
+
+        # Connect text browser to frame for wheel event forwarding
+        self._frame.set_text_browser(self.reader_view.widget)
+
+        # In-book search bar (docked below the reader view, hidden by default)
+        self.search_bar = SearchBar()
+        main_layout.addWidget(self.search_bar)
+        self.search_bar.hide()
+        self._matches: List[TextMatch] = []
+        self._match_pos: int = 0
+        self._search_query: str = ""  # Query the current _matches were found with
+        self._search_bar_active = False  # Pauses auto-hide while the bar is open
+
+        # Search shortcuts: Ctrl+F opens, F3/Shift+F3 navigate matches
+        self._shortcut_search = QShortcut(QKeySequence("Ctrl+F"), self)
+        self._shortcut_search.activated.connect(self._open_search)
+
+        self._shortcut_search_next = QShortcut(QKeySequence("F3"), self)
+        self._shortcut_search_next.activated.connect(lambda: self._go_match(1))
+
+        self._shortcut_search_prev = QShortcut(QKeySequence("Shift+F3"), self)
+        self._shortcut_search_prev.activated.connect(lambda: self._go_match(-1))
+
+        # Bar-local shortcuts: Shift+Return = previous match, Esc = close
+        self._search_prev_shortcut = QShortcut(
+            QKeySequence("Shift+Return"), self.search_bar
+        )
+        self._search_prev_shortcut.activated.connect(lambda: self._go_match(-1))
+        self._search_close_esc = QShortcut(QKeySequence(Qt.Key_Escape), self.search_bar)
+        self._search_close_esc.activated.connect(self._close_search)
+
+        # Search triggers: 输入即搜（textChanged 防抖，绕开 IME 回车时序），
+        # Return 在文本变化时立即搜索、否则前进到下一条，scope combo 总是
+        # 立即重搜，按钮导航，关闭隐藏搜索条。
+        self._search_debounce = QTimer(self)
+        self._search_debounce.setSingleShot(True)
+        self._search_debounce.setInterval(150)
+        self._search_debounce.timeout.connect(self._on_search_debounce)
+        self.search_bar._query_edit.textChanged.connect(self._on_search_text_changed)
+        self.search_bar._query_edit.returnPressed.connect(self._on_search_return)
+        self.search_bar._scope_combo.currentIndexChanged.connect(self._run_search)
+        self.search_bar._prev_btn.clicked.connect(lambda: self._go_match(-1))
+        self.search_bar._next_btn.clicked.connect(lambda: self._go_match(1))
+        self.search_bar._close_btn.clicked.connect(self._close_search)
+
+        # Connect scroll signal to update title bar percentage
+        self.reader_view.widget.verticalScrollBar().valueChanged.connect(
+            self._update_title_bar
+        )
+
+        # Keyboard shortcuts (Ctrl+O for Import, Ctrl+P for Settings)
+        self._shortcut_import = QShortcut(QKeySequence("Ctrl+O"), self)
+        self._shortcut_import.activated.connect(self.import_file_dialog)
+
+        self._shortcut_settings = QShortcut(QKeySequence("Ctrl+P"), self)
+        self._shortcut_settings.activated.connect(self.open_settings)
+
+        # Chapter navigation shortcuts (Left/Right arrows)
+        self._shortcut_prev = QShortcut(QKeySequence(Qt.Key_Left), self)
+        self._shortcut_prev.activated.connect(self.go_prev_chapter)
+
+        self._shortcut_next = QShortcut(QKeySequence(Qt.Key_Right), self)
+        self._shortcut_next.activated.connect(self.go_next_chapter)
+
+        # Chapter list shortcut (Ctrl+I)
+        self._shortcut_toc = QShortcut(QKeySequence("Ctrl+I"), self)
+        self._shortcut_toc.activated.connect(self.open_chapter_list)
+
+        # Chapter rule selector shortcut (Ctrl+U)
+        self._shortcut_rules = QShortcut(QKeySequence("Ctrl+U"), self)
+        self._shortcut_rules.activated.connect(self.open_rule_selector)
+
+        # Bookmarks: T adds one at the current position, Ctrl+Shift+B lists all
+        self._shortcut_add_bookmark = QShortcut(QKeySequence("Ctrl+T"), self)
+        self._shortcut_add_bookmark.activated.connect(self._add_bookmark)
+
+        self._shortcut_bookmark_list = QShortcut(QKeySequence("Ctrl+Shift+T"), self)
+        self._shortcut_bookmark_list.activated.connect(self._open_bookmark_list)
+
+        # Apply window opacity (restore saved value)
+        _saved_opacity = self.settings_store.get().get("window_opacity", 100)
+        self.set_window_opacity(_saved_opacity)
+
+        # Tray
+        self.tray = QSystemTrayIcon(self)
+        self.tray.setIcon(QIcon())
+        menu = QMenu(self)
+        exit_act = QAction("Exit", self)
+        exit_act.triggered.connect(self.close)
+        menu.addAction(exit_act)
+        self.tray.setContextMenu(menu)
+        try:
+            self.tray.show()
+        except Exception:
+            pass
+
+        # Auto-hide using QTimer (thread-safe for Qt)
+        self._auto_hide_timer = QTimer(self)
+        self._auto_hide_timer.setSingleShot(True)
+        self._auto_hide_timer.timeout.connect(self._do_hide)
+        self._dialog_open = False  # Flag to prevent auto-hide when dialogs are open
+
+        # Mouse tracking timer - checks if mouse is outside window bounds
+        self._mouse_check_timer = QTimer(self)
+        self._mouse_check_timer.setInterval(100)  # Check every 100ms
+        self._mouse_check_timer.timeout.connect(self._check_mouse_position)
+        self._mouse_check_timer.start()
+
+        # Hotkey manager — 固定全局切屏热键（不可自定义）：Ctrl+B
+        self.hotkey_manager = HotkeyManager()
+        self.hotkey_manager.register_hotkey("Ctrl+B", self._toggle_visibility)
+
+        # Link settings controller to view
+        self.settings_controller.set_view(self.reader_view)
+        self.settings_controller.apply_settings_to_view()
+
+        # Auto-save reading state every 60 seconds
+        self._auto_save_timer = QTimer(self)
+        self._auto_save_timer.setInterval(60000)  # 60 seconds
+        self._auto_save_timer.timeout.connect(self._save_reading_state)
+        self._auto_save_timer.start()
+
+        # Restore last reading state
+        self._restore_reading_state()
+        if not self._current_file:
+            self._show_welcome_message()
+
+    def set_window_opacity(self, opacity_percent: float) -> None:
+        """Set window background opacity (0-100). Text remains opaque."""
+        opacity_percent = max(0.0, min(100.0, opacity_percent))
+        opacity = opacity_percent / 100.0
+        self._frame.set_opacity(opacity)
+        self._frame.repaint()
+        self.repaint()
+
+    def set_bg_color(self, color: str) -> None:
+        """Set the window frame background color (CSS-style hex string)."""
+        self._frame.set_bg_color(QColor(color))
+
+    def apply_geometry(self, x: int, y: int, w: int, h: int) -> None:
+        """Apply window geometry, clamped to the available screen area."""
+        screen = self.screen()
+        if screen is None:
+            screen = QGuiApplication.primaryScreen()
+        available = screen.availableGeometry()
+        cx, cy, cw, ch = clamp_to_screen(
+            x,
+            y,
+            w,
+            h,
+            (available.x(), available.y(), available.width(), available.height()),
+        )
+        self.setGeometry(cx, cy, cw, ch)
+
+    def _check_mouse_position(self) -> None:
+        """Check if mouse is outside the entire window (including title bar)."""
+        # Don't auto-hide if disabled, dialog/search bar is open, or window is hidden
+        if self._dialog_open or self._search_bar_active or not self.isVisible():
+            return
+        if not self.settings_store.get().get("auto_hide_enabled", False):
+            return
+
+        # Get global mouse position and window geometry
+        cursor_pos = QCursor.pos()  # Global mouse position
+        window_rect = self.frameGeometry()  # Includes title bar
+
+        # If mouse is outside window bounds, hide immediately
+        if not window_rect.contains(cursor_pos):
+            self.hide()
+
+    def import_file_dialog(self) -> None:
+        # Prevent auto-hide while dialog is open
+        self._dialog_open = True
+        self._auto_hide_timer.stop()
+        fn, _ = QFileDialog.getOpenFileName(
+            self, "Open text file", str(Path(".").resolve()), "Text Files (*.txt)"
+        )
+        self._dialog_open = False
+        if fn:
+            self.open_text_file(Path(fn))
+
+    def open_text_file(
+        self, path: Path, jump: Optional[Tuple[int, float]] = None
+    ) -> None:
+        # Switching books: persist the progress of the book we are leaving
+        if self._current_file and self._current_file != path:
+            self.progress_store.save_progress(
+                self._current_file,
+                self.reader_core.get_current_chapter_index(),
+                self._current_scroll_ratio(),
+            )
+        # 文件可能在书签列表渲染与点击之间被删除：加载失败时保持 _current_file
+        # 与当前视图不变，不让异常抛进 Qt 槽（容错方式同 _restore_reading_state）。
+        try:
+            self.reader_core.load_txt(
+                path, chapter_pattern=self._get_chapter_pattern()
+            )
+        except Exception:
+            QMessageBox.warning(self, "无法打开该书", f"无法打开文件：\n{path}")
+            return
+        self._current_file = path
+        count = self.reader_core.get_chapter_count()
+
+        # Chapter to show: an explicit jump (bookmark) wins, otherwise the
+        # per-book saved progress applies. Both are clamped to valid chapters.
+        progress = self.progress_store.get_progress(path)
+        target_ratio: Optional[float] = None
+        if jump is not None:
+            chapter = max(0, min(jump[0], count - 1))
+            target_ratio = float(jump[1])
+        elif "chapter_index" in progress:
+            chapter = max(0, min(int(progress["chapter_index"]), count - 1))
+            target_ratio = float(progress.get("scroll_ratio", 0.0))
+        else:
+            chapter = 0
+        self.reader_core.set_chapter_index(chapter)
+
+        html = self.reader_core.get_current_chapter_html()
+        self.reader_view.set_content(html)
+        # Update title bar with chapter info
+        self._update_title_bar()
+        # ensure style applied
+        self.settings_controller.apply_settings_to_view()
+        # Keep an open search bar consistent with the new book's chapters
+        self._refresh_search_after_chapter_change()
+        # Scroll to the jumped/restored ratio once the content is rendered
+        if target_ratio is not None:
+            QTimer.singleShot(100, lambda: self._set_scroll_ratio(target_ratio))
+
+    def _update_title_bar(self) -> None:
+        """Update title bar with file name, chapter info, and scroll percentage."""
+        if not self._current_file:
+            self._title_bar.title_label.setText("Reader")
+            return
+        total = self.reader_core.get_chapter_count()
+        current = (
+            self.reader_core.get_current_chapter_index() + 1
+        )  # 1-based for display
+
+        # Calculate scroll percentage within current chapter
+        scrollbar = self.reader_view.widget.verticalScrollBar()
+        max_val = scrollbar.maximum()
+        if max_val > 0:
+            percentage = int(scrollbar.value() * 100 / max_val)
+        else:
+            percentage = 100  # Content fits without scrolling
+
+        if total > 1:
+            self._title_bar.title_label.setText(
+                f"Reader - [{current}/{total}] {percentage}% | {self._current_file.name}"
+            )
+        else:
+            self._title_bar.title_label.setText(
+                f"Reader - {percentage}% | {self._current_file.name}"
+            )
+
+    def _reload_chapter_view(self) -> None:
+        """Render the current chapter and re-apply style + title bar text.
+
+        Extracted from the repeated four-line sequence that previously
+        appeared verbatim in chapter navigation, dialogs, rule switching,
+        bookmark jumps and search-bar close.
+        """
+        self.reader_view.set_content(self.reader_core.get_current_chapter_html())
+        self.settings_controller.apply_settings_to_view()
+        self._update_title_bar()
+
+    def go_next_chapter(self) -> None:
+        """Navigate to next chapter."""
+        if self.reader_core.next_chapter():
+            self._reload_chapter_view()
+            # Scroll to top of new chapter
+            self.reader_view.widget.verticalScrollBar().setValue(0)
+            # Keep an open search bar consistent with the new chapter
+            self._refresh_search_after_chapter_change()
+            # Save reading state after chapter change
+            self._save_reading_state()
+
+    def go_prev_chapter(self) -> None:
+        """Navigate to previous chapter."""
+        if self.reader_core.prev_chapter():
+            self._reload_chapter_view()
+            # Scroll to top of new chapter
+            self.reader_view.widget.verticalScrollBar().setValue(0)
+            # Keep an open search bar consistent with the new chapter
+            self._refresh_search_after_chapter_change()
+            # Save reading state after chapter change
+            self._save_reading_state()
+
+    # ---- In-book search (Ctrl+F) ----
+
+    def _open_search(self) -> None:
+        """Show the search bar, focus the query edit and select all text."""
+        self.search_bar.show()
+        self._search_bar_active = True
+        if self.search_bar.query():
+            self._run_search()
+        self.search_bar._query_edit.setFocus()
+        self.search_bar._query_edit.selectAll()
+
+    def _on_search_return(self) -> None:
+        """Return in the query edit: re-search if text changed, then jump.
+
+        Spec: 回车=搜索/下一条，Shift+回车=上一条。查询文本未变且已有命中时，
+        Enter 前进到下一条（循环）；查询变化时重新搜索并锚定到当前可见位置
+        的第一处命中，然后跳转到该锚定命中。
+        """
+        # IME 兼容：中文输入法用回车提交预编辑串时，returnPressed 可能在
+        # 提交串写入 text() 之前触发，导致读到上一次的查询（结果滞后一次
+        # 输入）。延迟到下一轮事件循环再读，保证输入法提交事件先被处理。
+        QTimer.singleShot(0, self._process_search_return)
+
+    def _process_search_return(self) -> None:
+        if self.search_bar.query() != self._search_query:
+            self._run_search()
+            self._go_match(0)  # jump to the freshly anchored match
+        elif self._matches:
+            # 查询未变且已有命中：Enter 前进到下一条（循环）
+            self._go_match(1)
+
+    def _on_search_text_changed(self) -> None:
+        """输入即搜：IME 提交串一落地（textChanged）就安排防抖重搜。
+
+        修复"搜索滞后一次输入"：中文输入法按回车提交时 returnPressed 可能
+        在提交串写入 text() 之前触发，按 Enter 驱动搜索必然有时序竞态；
+        改为提交即搜后，无论 returnPressed 何时触发，结果都会在提交后
+        150ms 内与输入对齐。
+        """
+        if not self._search_bar_active:
+            return
+        self._search_debounce.start()
+
+    def _on_search_debounce(self) -> None:
+        if not self._search_bar_active:
+            return
+        # Enter 路径已经搜过（_search_query 与输入一致）时不重复锚定
+        if self.search_bar.query() != self._search_query:
+            self._run_search()
+
+    def _run_search(self) -> None:
+        """Recompute matches for the current query/scope and update the counter."""
+        query = self.search_bar.query()
+        scope = self.search_bar.scope()
+        self._search_query = query
+        current = self.reader_core.get_current_chapter_index()
+        self._matches = find_matches(
+            self.reader_core.chapters, query, scope, current
+        )
+        # Re-anchor to the first match from the visible chapter onwards
+        self._match_pos = 0
+        for i, match in enumerate(self._matches):
+            if match.chapter_index >= current:
+                self._match_pos = i
+                break
+        if self._matches:
+            self.search_bar.set_count(self._match_pos + 1, len(self._matches))
+        else:
+            # 0 命中：提示全书命中数，帮助发现"词在书里但不在当前章"。
+            hint = ""
+            if scope == SCOPE_CHAPTER and query:
+                book_count = len(
+                    find_matches(self.reader_core.chapters, query, SCOPE_BOOK, current)
+                )
+                if book_count:
+                    hint = f"（全书{book_count}处）"
+            self.search_bar.set_count(0, 0, hint)
+        # 让屏幕与计数一致：当前章有命中就显示新查询的高亮预览，
+        # 没有就清除旧高亮（否则屏幕上残留上一次查询的高亮）。
+        self._render_search_preview()
+
+    def _render_search_preview(self) -> None:
+        """Re-render the current chapter so highlights match the current query.
+
+        保持滚动位置（预览不跳转；跳转由 Enter/F3 的 scrollToAnchor 完成）。
+        """
+        current = self.reader_core.get_current_chapter_index()
+        chapter_matches = [
+            m for m in self._matches if m.chapter_index == current
+        ]
+        if chapter_matches:
+            ranges = [
+                (m.char_offset, m.char_offset + len(self._search_query))
+                for m in chapter_matches
+            ]
+            scroll_pos = self.reader_view.widget.verticalScrollBar().value()
+            chapter = self.reader_core.chapters[current]
+            self.reader_view.set_content(
+                render_chapter_html(chapter, ranges, -1)
+            )
+            self.settings_controller.apply_settings_to_view()
+            self._update_title_bar()
+            self.reader_view.widget.verticalScrollBar().setValue(scroll_pos)
+        elif "hl_" in self.reader_view._inner_html:
+            # 0 命中：清除上一轮查询残留的高亮渲染
+            scroll_pos = self.reader_view.widget.verticalScrollBar().value()
+            self.reader_view.set_content(
+                self.reader_core.get_current_chapter_html()
+            )
+            self.settings_controller.apply_settings_to_view()
+            self._update_title_bar()
+            self.reader_view.widget.verticalScrollBar().setValue(scroll_pos)
+
+    def _go_match(self, delta: int) -> None:
+        """Jump to the next (delta=1) or previous (delta=-1) match."""
+        if not self.search_bar.isVisible() or not self._matches:
+            return
+        total = len(self._matches)
+        self._match_pos = (self._match_pos + delta) % total
+        match = self._matches[self._match_pos]
+        current = self.reader_core.get_current_chapter_index()
+        if match.chapter_index != current and not self.reader_core.set_chapter_index(
+            match.chapter_index
+        ):
+            return
+        active = self._render_match_chapter()
+        self.reader_view.widget.scrollToAnchor(f"hl_{active}")
+        self.search_bar.set_count(self._match_pos + 1, total)
+        self._save_reading_state()
+
+    def _render_match_chapter(self) -> int:
+        """Re-render the current match's chapter with its highlight ranges.
+
+        Returns the index of the current match within that chapter's highlight
+        list (the "hl_{active}" anchor suffix used for scrolling).
+        """
+        match = self._matches[self._match_pos]
+        chapter_matches = [
+            m for m in self._matches if m.chapter_index == match.chapter_index
+        ]
+        ranges = [
+            (m.char_offset, m.char_offset + len(self._search_query))
+            for m in chapter_matches
+        ]
+        active = chapter_matches.index(match)
+        chapter = self.reader_core.chapters[match.chapter_index]
+        self.reader_view.set_content(render_chapter_html(chapter, ranges, active))
+        self.settings_controller.apply_settings_to_view()
+        self._update_title_bar()
+        return active
+
+    def _close_search(self) -> None:
+        """Hide the search bar and restore the plain (unhighlighted) view."""
+        if not self.search_bar.isVisible():
+            return
+        # Record the pre-close scroll value before re-rendering resets it
+        scroll_pos = self.reader_view.widget.verticalScrollBar().value()
+        self.search_bar.hide()
+        self._search_bar_active = False
+        self._reload_chapter_view()
+        self.reader_view.widget.verticalScrollBar().setValue(scroll_pos)
+        self.reader_view.widget.setFocus()
+
+    def _refresh_search_after_chapter_change(self) -> None:
+        """Keep the open search bar consistent after a chapter/book change."""
+        if not self._search_bar_active:
+            return
+        # _run_search 自带当前章高亮预览渲染，无需再单独渲染
+        self._run_search()
+
+    def _restore_reading_state(self) -> None:
+        """Restore last opened file, chapter, scroll position, and window geometry on startup."""
+        state = self.reading_state.get_state()
+
+        # Restore window geometry
+        geo = state.get("window_geometry")
+        if geo and all(k in geo for k in ("x", "y", "width", "height")):
+            self.setGeometry(geo["x"], geo["y"], geo["width"], geo["height"])
+
+        # Restore last file
+        last_file = self.reading_state.get_last_file()
+        if last_file:
+            try:
+                # open_text_file 内部的 per-book 进度恢复与这里的 px 恢复并存，
+                # reading_state px 恢复的 QSingleShot 后排程后到为准（见 commit 40a20ce）。
+                self.open_text_file(last_file)
+
+                # Restore chapter index
+                chapter_idx = state.get("chapter_index", 0)
+                if chapter_idx > 0 and self.reader_core.set_chapter_index(chapter_idx):
+                    # Reload the correct chapter content
+                    self._reload_chapter_view()
+
+                # Restore scroll position after content is loaded
+                # Use QTimer to delay until content is rendered
+                scroll_pos = state.get("scroll_position", 0)
+                if scroll_pos > 0:
+                    QTimer.singleShot(
+                        100, lambda: self._set_scroll_position(scroll_pos)
+                    )
+            except Exception:
+                pass  # File might be corrupted or inaccessible
+
+    def _load_welcome_text(self) -> str:
+        app_dir = get_data_dir()
+        welcome_path = app_dir / "assets" / "welcome.txt"
+        try:
+            return welcome_path.read_text(encoding="utf-8")
+        except Exception:
+            return "Hello World"
+
+    def _show_welcome_message(self) -> None:
+        text = self._load_welcome_text()
+        if not text.strip():
+            text = "Hello World"
+        html = f"<div>{text.replace('\n', '<br/>')}</div>"
+        self.reader_view.set_content(html)
+        self.settings_controller.apply_settings_to_view()
+        self._update_title_bar()
+
+    def _get_regex_dir(self) -> Path:
+        app_dir = get_data_dir()
+        return app_dir / "assets" / "regex"
+
+    def _get_chapter_pattern(self) -> str:
+        settings = self.settings_store.get()
+        rule_file = settings.get("chapter_rule_file")
+        regex_dir = self._get_regex_dir()
+        pattern, _error = load_rule_pattern(regex_dir, rule_file)
+        return pattern
+
+    def open_rule_selector(self) -> None:
+        regex_dir = self._get_regex_dir()
+        rules = list_rule_files(regex_dir)
+        if not rules:
+            QMessageBox.information(
+                self,
+                "Chapter Rules",
+                "No rule files found in assets/regex.",
+            )
+            return
+
+        rule_names = [p.name for p in rules]
+        current_rule = self.settings_store.get().get("chapter_rule_file")
+        try:
+            current_index = rule_names.index(current_rule)
+        except ValueError:
+            current_index = 0
+
+        self._dialog_open = True
+        self._auto_hide_timer.stop()
+
+        dlg = RuleListDialog(rule_names, current_index, self)
+        if dlg.exec():
+            idx = dlg.get_selected_index()
+            if 0 <= idx < len(rule_names):
+                selected = rule_names[idx]
+                self.settings_controller.update_setting(
+                    "chapter_rule_file", selected, persist=True
+                )
+                regex_dir = self._get_regex_dir()
+                pattern, error = load_rule_pattern(regex_dir, selected)
+                if error is not None:
+                    self.settings_controller.update_setting(
+                        "chapter_rule_file", "默认.txt", persist=True
+                    )
+                    QMessageBox.warning(
+                        self,
+                        "Chapter Rules",
+                        "Selected rule is invalid or empty. Falling back to default rule.",
+                    )
+                    pattern = DEFAULT_CHAPTER_REGEX
+                    if selected != "默认.txt":
+                        selected = "默认.txt"
+                if self._current_file:
+                    self.reader_core.load_txt(self._current_file, chapter_pattern=pattern)
+                    self._reload_chapter_view()
+                    self.reader_view.widget.verticalScrollBar().setValue(0)
+                    self.reading_state.reset_position(self._current_file)
+                    # Rule change re-chaptered the book: zero its progress
+                    # (bookmarks are kept; jumps stay safe via clamping).
+                    self.progress_store.save_progress(self._current_file, 0, 0.0)
+                    self._refresh_search_after_chapter_change()
+
+        self._dialog_open = False
+
+    def _set_scroll_position(self, pos: int) -> None:
+        """Set scroll position (called after content is rendered)."""
+        scrollbar = self.reader_view.widget.verticalScrollBar()
+        scrollbar.setValue(pos)
+
+    def _set_scroll_ratio(self, ratio: float) -> None:
+        """Scroll to a 0..1 ratio of the chapter (called after content is rendered)."""
+        scrollbar = self.reader_view.widget.verticalScrollBar()
+        scrollbar.setValue(round(ratio * scrollbar.maximum()))
+
+    def _current_scroll_ratio(self) -> float:
+        """Current scroll position as a 0..1 ratio (0.0 when there is nothing to scroll)."""
+        scrollbar = self.reader_view.widget.verticalScrollBar()
+        maximum = scrollbar.maximum()
+        if maximum == 0:
+            return 0.0
+        return scrollbar.value() / maximum
+
+    def _save_reading_state(self) -> None:
+        """Save current reading state."""
+        scroll_pos = self.reader_view.widget.verticalScrollBar().value()
+        chapter_idx = self.reader_core.current_index if self.reader_core.chapters else 0
+        geo = self.geometry()
+        self.reading_state.save_state(
+            file_path=self._current_file,
+            chapter_index=chapter_idx,
+            scroll_position=scroll_pos,
+            window_geometry={
+                "x": geo.x(),
+                "y": geo.y(),
+                "width": geo.width(),
+                "height": geo.height(),
+            },
+        )
+        # Per-book progress persistence (skipped when no book is open)
+        if self._current_file:
+            self.progress_store.save_progress(
+                self._current_file, chapter_idx, self._current_scroll_ratio()
+            )
+
+    def closeEvent(self, event):
+        """Save reading state when window is closed."""
+        self._save_reading_state()
+        super().closeEvent(event)
+
+    def open_settings(self) -> None:
+        # Prevent auto-hide while dialog is open
+        self._dialog_open = True
+        self._auto_hide_timer.stop()
+        dlg = SettingsDialog(self.settings_controller, self.preset_store, self)
+        if dlg.exec():
+            # Dialog accepted - apply opacity from dialog's settings
+            opacity = dlg._current_settings.get("window_opacity", 100)
+            self.set_window_opacity(opacity)
+        self._dialog_open = False
+
+    def open_chapter_list(self) -> None:
+        """Open chapter list dialog."""
+        chapters = self.reader_core.chapters
+        if not chapters:
+            return
+
+        chapter_titles = [c.title for c in chapters]
+        current_index = self.reader_core.current_index
+
+        self._dialog_open = True
+        self._auto_hide_timer.stop()
+
+        dlg = ChapterListDialog(chapter_titles, current_index, self)
+        if dlg.exec():
+            idx = dlg.get_selected_index()
+            if 0 <= idx < len(chapters) and idx != current_index:
+                if self.reader_core.set_chapter_index(idx):
+                    self._reload_chapter_view()
+                    self.reader_view.widget.verticalScrollBar().setValue(0)
+                    self._save_reading_state()
+                    self._refresh_search_after_chapter_change()
+
+        self._dialog_open = False
+
+    # ---- Bookmarks (Ctrl+T add / Ctrl+Shift+T list / TitleBar 📌) ----
+
+    def _add_bookmark(self) -> None:
+        """Add a bookmark at the current position after asking for a name."""
+        if not self._current_file or not self.reader_core.chapters:
+            QMessageBox.information(self, "添加书签", "请先打开一本书。")
+            return
+        chapter_idx = self.reader_core.get_current_chapter_index()
+        chapter_title = self.reader_core.chapters[chapter_idx].title
+
+        self._dialog_open = True
+        self._auto_hide_timer.stop()
+
+        dlg = AddBookmarkDialog(chapter_title, self)
+        if dlg.exec():
+            name = dlg.get_name()
+            if name:
+                self.progress_store.add_bookmark(
+                    self._current_file,
+                    name,
+                    chapter_idx,
+                    chapter_title,
+                    self._current_scroll_ratio(),
+                )
+
+        self._dialog_open = False
+
+    def _open_bookmark_list(self) -> None:
+        """Show all bookmarks; jump to the selected one (across books)."""
+        self._dialog_open = True
+        self._auto_hide_timer.stop()
+
+        dlg = BookmarkListDialog(self.progress_store.list_all_bookmarks(), self)
+        accepted = dlg.exec()
+
+        self._dialog_open = False
+
+        # Deletions take effect immediately, even when the dialog is cancelled
+        for book_path, bookmark_id in dlg.removed:
+            self.progress_store.remove_bookmark(Path(book_path), bookmark_id)
+
+        if accepted:
+            selected = dlg.get_selected()
+            if selected:
+                book_path, bookmark = selected
+                self.jump_to_bookmark(
+                    Path(book_path),
+                    int(bookmark.get("chapter_index", 0)),
+                    float(bookmark.get("scroll_ratio", 0.0)),
+                )
+
+    def jump_to_bookmark(
+        self, book_path: Path, chapter_index: int, scroll_ratio: float
+    ) -> None:
+        """Jump to a bookmark, switching books first when necessary."""
+        if not self._current_file or self._current_file != Path(book_path):
+            self.open_text_file(Path(book_path), jump=(chapter_index, scroll_ratio))
+            # Cross-book jump also persists state, mirroring the same-book path
+            self._save_reading_state()
+            return
+        # Same book: jump within the current chapter list (clamped)
+        count = self.reader_core.get_chapter_count()
+        chapter = max(0, min(chapter_index, count - 1))
+        if self.reader_core.set_chapter_index(chapter):
+            self._reload_chapter_view()
+            self._refresh_search_after_chapter_change()
+            QTimer.singleShot(100, lambda: self._set_scroll_ratio(scroll_ratio))
+            self._save_reading_state()
+
+    def _do_hide(self) -> None:
+        try:
+            self.hide()
+        except Exception:
+            pass
+
+    def _toggle_visibility(self) -> None:
+        if self.isVisible():
+            self.hide()
+        else:
+            self.show()
+
+def run_app():
+    app = QApplication.instance() or QApplication([])
+    mw = MainWindow()
+    mw.show()
+    return app.exec()
+
