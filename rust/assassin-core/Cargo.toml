@@ -1,0 +1,11 @@
+[package]
+name = "assassin-core"
+version = "0.1.0"
+edition = "2021"
+description = "Core text engine for Assassin Reader: chapter parsing and substring search (Rust port spike of src/parser.py + src/text_search.py)"
+license = "MIT"
+
+[dependencies]
+fancy-regex = "0.14"
+
+[dev-dependencies]

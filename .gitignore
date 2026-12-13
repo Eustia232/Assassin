@@ -32,6 +32,7 @@ TXT/
 
 # Rust build artifacts (assassin-core spike)
 rust/target/
+rust/**/target/
 
 # Test artifacts
 test_import.txt
