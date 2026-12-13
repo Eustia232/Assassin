@@ -19,3 +19,8 @@ def test_settings_load_and_save(tmp_path: Path):
     assert p.exists()
     new_store = SettingsStore(p)
     assert new_store.get()["font_size"] == 24
+
+
+def test_default_settings_have_no_customizable_hotkey():
+    """Toggle hotkey is fixed to Ctrl+B; no longer a user-editable setting."""
+    assert "hotkey" not in DEFAULT_SETTINGS

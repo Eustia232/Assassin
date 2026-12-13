@@ -2,6 +2,12 @@
 
 ## 2026-12-13
 
+### feat: Rebind bookmarks to T, fix global toggle to Ctrl+B, shortcuts help page
+- Add-bookmark shortcut changed from `Ctrl+B` to `T`; suppressed while typing in editable widgets (search box, dialogs), active over the read-only reader view
+- Window show/hide toggle is now a fixed global hotkey `Ctrl+B` and can no longer be customized (the Hotkey row and the `hotkey` setting were removed; legacy `settings.json` values are ignored)
+- Settings dialog restructured into tabs: 常规 (existing settings) and 快捷键 (full shortcuts help page)
+- README shortcuts table updated accordingly
+
 ### fix: Clear stale search highlights on zero-match queries
 - Searching a word with no hits in the current chapter (default scope) now clears the previous query's highlights instead of leaving them on screen next to a `0/0` counter, which looked like it was still searching the previous input
 - The counter shows a hint (`0/0（全书N处）`) when the word exists elsewhere in the book under the whole-book scope

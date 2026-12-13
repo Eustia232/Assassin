@@ -28,6 +28,9 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QGroupBox,
     QInputDialog,
+    QTabWidget,
+    QTextEdit,
+    QAbstractSpinBox,
 )
 from PySide6.QtGui import (
     QIcon,
@@ -245,12 +248,6 @@ class SettingsDialog(QDialog):
         opacity_layout.addWidget(self.opacity_label)
         form.addRow("Window Opacity:", opacity_layout)
 
-        # Hotkey
-        self.hotkey_edit = QLineEdit()
-        self.hotkey_edit.setText(self._current_settings.get("hotkey", "Ctrl+Shift+H"))
-        self.hotkey_edit.textChanged.connect(self._on_hotkey_changed)
-        form.addRow("Hotkey:", self.hotkey_edit)
-
         # Auto-hide on mouse leave checkbox
         self.auto_hide_checkbox = QCheckBox("Hide window when mouse leaves")
         self.auto_hide_checkbox.setChecked(
@@ -259,9 +256,7 @@ class SettingsDialog(QDialog):
         self.auto_hide_checkbox.stateChanged.connect(self._on_auto_hide_changed)
         form.addRow("Auto-hide:", self.auto_hide_checkbox)
 
-        layout.addLayout(form)
-
-        # Presets area (independent group below the form)
+        # Presets area (group inside the 常规 tab)
         presets_group = QGroupBox("预设")
         presets_layout = QVBoxLayout(presets_group)
 
@@ -282,15 +277,24 @@ class SettingsDialog(QDialog):
         self.preset_save_btn.clicked.connect(self._save_preset_as)
         self.preset_delete_btn.clicked.connect(self._delete_preset)
 
-        layout.addWidget(presets_group)
+        general_page = QWidget()
+        general_layout = QVBoxLayout(general_page)
+        general_layout.addLayout(form)
+        general_layout.addWidget(presets_group)
 
         # Preview area
         preview_label = QLabel("Preview:")
-        layout.addWidget(preview_label)
+        general_layout.addWidget(preview_label)
         self.preview = QTextBrowser()
         self.preview.setMaximumHeight(100)
         self._update_preview()
-        layout.addWidget(self.preview)
+        general_layout.addWidget(self.preview)
+
+        # Tabs: 常规设置 + 快捷键说明
+        self.tabs = QTabWidget()
+        self.tabs.addTab(general_page, "常规")
+        self.tabs.addTab(self._build_shortcuts_help_page(), "快捷键")
+        layout.addWidget(self.tabs)
 
         # Buttons
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -309,6 +313,34 @@ class SettingsDialog(QDialog):
             "<p>Sample text 示例文字</p>", self._current_settings
         )
         self.preview.setHtml(html)
+
+    def _build_shortcuts_help_page(self) -> QTextBrowser:
+        """Build the shortcuts help page shown in the settings dialog."""
+        help_browser = QTextBrowser()
+        help_browser.setOpenExternalLinks(False)
+        help_browser.setHtml(
+            "<html><head><style>"
+            "body { font-family: 'Noto Sans'; font-size: 13px; }"
+            "td { padding: 3px 10px; }"
+            "td.key { font-weight: bold; white-space: nowrap; }"
+            "</style></head><body>"
+            "<table>"
+            "<tr><td class='key'>Ctrl+O</td><td>打开文件</td></tr>"
+            "<tr><td class='key'>Ctrl+P</td><td>打开设置</td></tr>"
+            "<tr><td class='key'>Ctrl+I</td><td>章节列表</td></tr>"
+            "<tr><td class='key'>Ctrl+U</td><td>切换章节拆分规则</td></tr>"
+            "<tr><td class='key'>← / →</td><td>上一章 / 下一章</td></tr>"
+            "<tr><td class='key'>Ctrl+F</td><td>搜索（范围：当前章节 / 全书）</td></tr>"
+            "<tr><td class='key'>回车</td><td>搜索：下一条（Shift+回车 / F3 / Shift+F3 同义）</td></tr>"
+            "<tr><td class='key'>Esc</td><td>搜索：关闭并清除高亮</td></tr>"
+            "<tr><td class='key'>T</td><td>添加书签（在输入框打字时不会触发）</td></tr>"
+            "<tr><td class='key'>Ctrl+Shift+B</td><td>书签列表（双击跳转，跨书自动切书）</td></tr>"
+            "<tr><td class='key'>Ctrl+B</td><td>显示 / 隐藏窗口（全局热键，固定不可自定义）</td></tr>"
+            "</table>"
+            "<p>自动隐藏：开启后鼠标离开窗口即隐藏（常规页可设置）。</p>"
+            "</body></html>"
+        )
+        return help_browser
 
     def _on_font_changed(self, font):
         self._current_settings["font_family"] = font
@@ -449,9 +481,6 @@ class SettingsDialog(QDialog):
         # Apply immediately for live preview
         if self._main_window and hasattr(self._main_window, "set_window_opacity"):
             self._main_window.set_window_opacity(value)
-
-    def _on_hotkey_changed(self, text):
-        self._current_settings["hotkey"] = text
 
     def _on_auto_hide_changed(self, state):
         self._current_settings["auto_hide_enabled"] = state == Qt.Checked.value
@@ -957,9 +986,9 @@ class MainWindow(QMainWindow):
         self._shortcut_rules = QShortcut(QKeySequence("Ctrl+U"), self)
         self._shortcut_rules.activated.connect(self.open_rule_selector)
 
-        # Bookmarks: Ctrl+B adds one at the current position, Ctrl+Shift+B lists all
-        self._shortcut_add_bookmark = QShortcut(QKeySequence("Ctrl+B"), self)
-        self._shortcut_add_bookmark.activated.connect(self._add_bookmark)
+        # Bookmarks: T adds one at the current position, Ctrl+Shift+B lists all
+        self._shortcut_add_bookmark = QShortcut(QKeySequence("T"), self)
+        self._shortcut_add_bookmark.activated.connect(self._on_add_bookmark_shortcut)
 
         self._shortcut_bookmark_list = QShortcut(QKeySequence("Ctrl+Shift+B"), self)
         self._shortcut_bookmark_list.activated.connect(self._open_bookmark_list)
@@ -993,14 +1022,9 @@ class MainWindow(QMainWindow):
         self._mouse_check_timer.timeout.connect(self._check_mouse_position)
         self._mouse_check_timer.start()
 
-        # Hotkey manager
+        # Hotkey manager — 固定全局切屏热键（不可自定义）：Ctrl+B
         self.hotkey_manager = HotkeyManager()
-        hk = self.settings_store.get().get("hotkey")
-        if hk:
-            ok = self.hotkey_manager.register_hotkey(hk, self._toggle_visibility)
-            if not ok:
-                # fallback to app-level QShortcut omitted for brevity
-                pass
+        self.hotkey_manager.register_hotkey("Ctrl+B", self._toggle_visibility)
 
         # Link settings controller to view
         self.settings_controller.set_view(self.reader_view)
@@ -1512,6 +1536,19 @@ class MainWindow(QMainWindow):
         self._dialog_open = False
 
     # ---- Bookmarks (Ctrl+B add / Ctrl+Shift+B list / TitleBar 📌) ----
+
+    def _on_add_bookmark_shortcut(self) -> None:
+        """T shortcut: add a bookmark, unless the user is typing in an editor.
+
+        单键快捷键会抢走所有子控件的按键——搜索框/对话框里打字含 T 时不能
+        触发添加书签。QTextBrowser（阅读区）是只读的 QTextEdit，不拦截。
+        """
+        w = QApplication.focusWidget()
+        if isinstance(w, QLineEdit) or isinstance(w, QAbstractSpinBox):
+            return
+        if isinstance(w, QTextEdit) and not w.isReadOnly():
+            return
+        self._add_bookmark()
 
     def _add_bookmark(self) -> None:
         """Add a bookmark at the current position after asking for a name."""
