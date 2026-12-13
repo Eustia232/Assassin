@@ -279,6 +279,8 @@ class SettingsDialog(QDialog):
             "<tr><td class='key'>Ctrl+F</td><td>搜索（范围：当前章节 / 全书；输入即搜）</td></tr>"
             "<tr><td class='key'>回车</td><td>搜索：下一条（Shift+回车 / F3 / Shift+F3 同义）</td></tr>"
             "<tr><td class='key'>Esc</td><td>搜索：关闭并清除高亮</td></tr>"
+            "<tr><td class='key'>S</td><td>自动滚动开关（章末自动跳下一章）</td></tr>"
+            "<tr><td class='key'>+ / -</td><td>自动滚动加速 / 减速</td></tr>"
             "<tr><td class='key'>Ctrl+T</td><td>添加书签</td></tr>"
             "<tr><td class='key'>Ctrl+Shift+T</td><td>书签列表（双击跳转，跨书自动切书）</td></tr>"
             "<tr><td class='key'>Ctrl+B</td><td>显示 / 隐藏窗口（全局热键，固定不可自定义）</td></tr>"

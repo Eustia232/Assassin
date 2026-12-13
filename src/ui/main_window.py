@@ -22,9 +22,15 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSystemTrayIcon,
     QVBoxLayout,
+    QAbstractSpinBox,
+    QComboBox,
+    QLineEdit,
+    QPlainTextEdit,
+    QTextEdit,
 )
 
 from ..app_paths import get_app_dir, get_data_dir
+from ..auto_scroll import AutoScroller
 from ..hotkey_manager import HotkeyManager
 from ..library import LibraryStore, build_book_rows
 from ..presets import PresetStore, clamp_to_screen
@@ -209,6 +215,32 @@ class MainWindow(QMainWindow):
 
         self._shortcut_bookmark_list = QShortcut(QKeySequence("Ctrl+Shift+T"), self)
         self._shortcut_bookmark_list.activated.connect(self._open_bookmark_list)
+
+        # Auto-scroll: S toggles, +/- adjust speed (persisted via settings)
+        self._auto_scroller = AutoScroller(
+            speed_px_per_s=float(
+                self.settings_store.get().get("auto_scroll_speed", 40)
+            )
+        )
+        self._scroll_timer = QTimer(self)
+        self._scroll_timer.setInterval(100)  # 10 Hz stepper
+        self._scroll_timer.timeout.connect(self._auto_scroll_tick)
+
+        self._shortcut_auto_scroll = QShortcut(QKeySequence(Qt.Key_S), self)
+        self._shortcut_auto_scroll.activated.connect(self._toggle_auto_scroll)
+
+        self._shortcut_scroll_faster = QShortcut(QKeySequence(Qt.Key_Plus), self)
+        self._shortcut_scroll_faster.activated.connect(
+            lambda: self._adjust_auto_scroll_speed(+10)
+        )
+        self._shortcut_scroll_faster_eq = QShortcut(QKeySequence(Qt.Key_Equal), self)
+        self._shortcut_scroll_faster_eq.activated.connect(
+            lambda: self._adjust_auto_scroll_speed(+10)
+        )
+        self._shortcut_scroll_slower = QShortcut(QKeySequence(Qt.Key_Minus), self)
+        self._shortcut_scroll_slower.activated.connect(
+            lambda: self._adjust_auto_scroll_speed(-10)
+        )
 
         # Apply window opacity (restore saved value)
         _saved_opacity = self.settings_store.get().get("window_opacity", 100)
@@ -404,8 +436,8 @@ class MainWindow(QMainWindow):
         self.settings_controller.apply_settings_to_view()
         self._update_title_bar()
 
-    def go_next_chapter(self) -> None:
-        """Navigate to next chapter."""
+    def go_next_chapter(self) -> bool:
+        """Navigate to next chapter. Returns True when the chapter changed."""
         if self.reader_core.next_chapter():
             self._reload_chapter_view()
             # Scroll to top of new chapter
@@ -414,6 +446,8 @@ class MainWindow(QMainWindow):
             self._refresh_search_after_chapter_change()
             # Save reading state after chapter change
             self._save_reading_state()
+            return True
+        return False
 
     def go_prev_chapter(self) -> None:
         """Navigate to previous chapter."""
@@ -425,6 +459,61 @@ class MainWindow(QMainWindow):
             self._refresh_search_after_chapter_change()
             # Save reading state after chapter change
             self._save_reading_state()
+
+    # ---- Auto-scroll (S toggle, +/- speed, chapter-end advance) ----
+
+    def _focus_in_editable(self) -> bool:
+        """True when an editable widget has focus (S must not hijack typing)."""
+        fw = QApplication.focusWidget()
+        return isinstance(
+            fw,
+            (QLineEdit, QComboBox, QAbstractSpinBox, QTextEdit, QPlainTextEdit),
+        )
+
+    def _toggle_auto_scroll(self) -> None:
+        """S: start/stop the auto-scroll stepper."""
+        if self._scroll_timer.isActive():
+            self._stop_auto_scroll()
+            return
+        if self._focus_in_editable():
+            return
+        if not self._current_file or not self.reader_core.chapters:
+            return
+        self._auto_scroller.reset()
+        self._scroll_timer.start()
+
+    def _stop_auto_scroll(self) -> None:
+        self._scroll_timer.stop()
+
+    def _adjust_auto_scroll_speed(self, delta: int) -> None:
+        """+/-: change speed by delta px/s and persist the new value."""
+        self._auto_scroller.speed += delta
+        self.settings_controller.update_setting(
+            "auto_scroll_speed", int(self._auto_scroller.speed)
+        )
+
+    def _auto_scroll_tick(self) -> None:
+        """10 Hz stepper: scroll, and roll into the next chapter at the end."""
+        if (
+            self._dialog_open
+            or self._search_bar_active
+            or not self.isVisible()
+            or self.isMinimized()
+        ):
+            return
+        bar = self.reader_view.widget.verticalScrollBar()
+        delta = self._auto_scroller.tick(self._scroll_timer.interval() / 1000.0)
+        if delta <= 0:
+            return
+        if bar.value() + delta >= bar.maximum():
+            # Chapter end (or a chapter that fits the window): advance and keep
+            # reading; stop after the last chapter.
+            if self.go_next_chapter():
+                self._auto_scroller.reset()
+                return
+            self._stop_auto_scroll()
+            return
+        bar.setValue(bar.value() + delta)
 
     # ---- In-book search (Ctrl+F) ----
 

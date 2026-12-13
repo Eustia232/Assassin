@@ -12,6 +12,7 @@ DEFAULT_SETTINGS = {
     "auto_hide_enabled": False,  # Disabled by default
     "auto_hide_delay_ms": 600,
     "window_opacity": 100,  # 0-100, persisted across restarts
+    "auto_scroll_speed": 40,  # pixels per second, +/- adjusts live
     "chapter_rule_file": "默认.txt",
 }
 
