@@ -2,6 +2,12 @@
 
 ## 2026-12-13
 
+### feat: Live search-as-you-type; bookmark shortcuts Ctrl+T / Ctrl+Shift+T
+- Search now runs as you type (textChanged + 150ms debounce): the counter and current-chapter highlight preview follow the input, so results can no longer lag one Enter behind an IME-committed query (the earlier next-event-loop-pass deferral did not survive real Windows IME timing)
+- Enter still re-searches on changed text and walks to the next match on unchanged text; scope switch and chapter turns keep the view in sync via the same preview render
+- Add-bookmark shortcut rebound to `Ctrl+T` and bookmark list to `Ctrl+Shift+T` (per user correction; the single-key `T` binding with its typing guard was removed)
+- Shortcuts help page and README updated to match
+
 ### feat: Rebind bookmarks to T, fix global toggle to Ctrl+B, shortcuts help page
 - Add-bookmark shortcut changed from `Ctrl+B` to `T`; suppressed while typing in editable widgets (search box, dialogs), active over the read-only reader view
 - Window show/hide toggle is now a fixed global hotkey `Ctrl+B` and can no longer be customized (the Hotkey row and the `hotkey` setting were removed; legacy `settings.json` values are ignored)

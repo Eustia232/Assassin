@@ -29,8 +29,6 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QInputDialog,
     QTabWidget,
-    QTextEdit,
-    QAbstractSpinBox,
 )
 from PySide6.QtGui import (
     QIcon,
@@ -330,11 +328,11 @@ class SettingsDialog(QDialog):
             "<tr><td class='key'>Ctrl+I</td><td>章节列表</td></tr>"
             "<tr><td class='key'>Ctrl+U</td><td>切换章节拆分规则</td></tr>"
             "<tr><td class='key'>← / →</td><td>上一章 / 下一章</td></tr>"
-            "<tr><td class='key'>Ctrl+F</td><td>搜索（范围：当前章节 / 全书）</td></tr>"
+            "<tr><td class='key'>Ctrl+F</td><td>搜索（范围：当前章节 / 全书；输入即搜）</td></tr>"
             "<tr><td class='key'>回车</td><td>搜索：下一条（Shift+回车 / F3 / Shift+F3 同义）</td></tr>"
             "<tr><td class='key'>Esc</td><td>搜索：关闭并清除高亮</td></tr>"
-            "<tr><td class='key'>T</td><td>添加书签（在输入框打字时不会触发）</td></tr>"
-            "<tr><td class='key'>Ctrl+Shift+B</td><td>书签列表（双击跳转，跨书自动切书）</td></tr>"
+            "<tr><td class='key'>Ctrl+T</td><td>添加书签</td></tr>"
+            "<tr><td class='key'>Ctrl+Shift+T</td><td>书签列表（双击跳转，跨书自动切书）</td></tr>"
             "<tr><td class='key'>Ctrl+B</td><td>显示 / 隐藏窗口（全局热键，固定不可自定义）</td></tr>"
             "</table>"
             "<p>自动隐藏：开启后鼠标离开窗口即隐藏（常规页可设置）。</p>"
@@ -950,9 +948,14 @@ class MainWindow(QMainWindow):
         self._search_close_esc = QShortcut(QKeySequence(Qt.Key_Escape), self.search_bar)
         self._search_close_esc.activated.connect(self._close_search)
 
-        # Search triggers: Return re-searches when the text changed and
-        # advances to the next match otherwise, the scope combo always
-        # re-searches, buttons navigate, close hides the bar.
+        # Search triggers: 输入即搜（textChanged 防抖，绕开 IME 回车时序），
+        # Return 在文本变化时立即搜索、否则前进到下一条，scope combo 总是
+        # 立即重搜，按钮导航，关闭隐藏搜索条。
+        self._search_debounce = QTimer(self)
+        self._search_debounce.setSingleShot(True)
+        self._search_debounce.setInterval(150)
+        self._search_debounce.timeout.connect(self._on_search_debounce)
+        self.search_bar._query_edit.textChanged.connect(self._on_search_text_changed)
         self.search_bar._query_edit.returnPressed.connect(self._on_search_return)
         self.search_bar._scope_combo.currentIndexChanged.connect(self._run_search)
         self.search_bar._prev_btn.clicked.connect(lambda: self._go_match(-1))
@@ -987,10 +990,10 @@ class MainWindow(QMainWindow):
         self._shortcut_rules.activated.connect(self.open_rule_selector)
 
         # Bookmarks: T adds one at the current position, Ctrl+Shift+B lists all
-        self._shortcut_add_bookmark = QShortcut(QKeySequence("T"), self)
-        self._shortcut_add_bookmark.activated.connect(self._on_add_bookmark_shortcut)
+        self._shortcut_add_bookmark = QShortcut(QKeySequence("Ctrl+T"), self)
+        self._shortcut_add_bookmark.activated.connect(self._add_bookmark)
 
-        self._shortcut_bookmark_list = QShortcut(QKeySequence("Ctrl+Shift+B"), self)
+        self._shortcut_bookmark_list = QShortcut(QKeySequence("Ctrl+Shift+T"), self)
         self._shortcut_bookmark_list.activated.connect(self._open_bookmark_list)
 
         # Apply window opacity (restore saved value)
@@ -1229,6 +1232,25 @@ class MainWindow(QMainWindow):
             # 查询未变且已有命中：Enter 前进到下一条（循环）
             self._go_match(1)
 
+    def _on_search_text_changed(self) -> None:
+        """输入即搜：IME 提交串一落地（textChanged）就安排防抖重搜。
+
+        修复"搜索滞后一次输入"：中文输入法按回车提交时 returnPressed 可能
+        在提交串写入 text() 之前触发，按 Enter 驱动搜索必然有时序竞态；
+        改为提交即搜后，无论 returnPressed 何时触发，结果都会在提交后
+        150ms 内与输入对齐。
+        """
+        if not self._search_bar_active:
+            return
+        self._search_debounce.start()
+
+    def _on_search_debounce(self) -> None:
+        if not self._search_bar_active:
+            return
+        # Enter 路径已经搜过（_search_query 与输入一致）时不重复锚定
+        if self.search_bar.query() != self._search_query:
+            self._run_search()
+
     def _run_search(self) -> None:
         """Recompute matches for the current query/scope and update the counter."""
         query = self.search_bar.query()
@@ -1247,8 +1269,7 @@ class MainWindow(QMainWindow):
         if self._matches:
             self.search_bar.set_count(self._match_pos + 1, len(self._matches))
         else:
-            # 0 命中：清除上一轮查询残留的高亮渲染（否则屏幕上是旧高亮 +
-            # "0/0" 计数，看起来像在搜上一次输入的内容），并提示全书命中数。
+            # 0 命中：提示全书命中数，帮助发现"词在书里但不在当前章"。
             hint = ""
             if scope == SCOPE_CHAPTER and query:
                 book_count = len(
@@ -1257,14 +1278,41 @@ class MainWindow(QMainWindow):
                 if book_count:
                     hint = f"（全书{book_count}处）"
             self.search_bar.set_count(0, 0, hint)
-            if "hl_" in self.reader_view._inner_html:
-                scroll_pos = self.reader_view.widget.verticalScrollBar().value()
-                self.reader_view.set_content(
-                    self.reader_core.get_current_chapter_html()
-                )
-                self.settings_controller.apply_settings_to_view()
-                self._update_title_bar()
-                self.reader_view.widget.verticalScrollBar().setValue(scroll_pos)
+        # 让屏幕与计数一致：当前章有命中就显示新查询的高亮预览，
+        # 没有就清除旧高亮（否则屏幕上残留上一次查询的高亮）。
+        self._render_search_preview()
+
+    def _render_search_preview(self) -> None:
+        """Re-render the current chapter so highlights match the current query.
+
+        保持滚动位置（预览不跳转；跳转由 Enter/F3 的 scrollToAnchor 完成）。
+        """
+        current = self.reader_core.get_current_chapter_index()
+        chapter_matches = [
+            m for m in self._matches if m.chapter_index == current
+        ]
+        if chapter_matches:
+            ranges = [
+                (m.char_offset, m.char_offset + len(self._search_query))
+                for m in chapter_matches
+            ]
+            scroll_pos = self.reader_view.widget.verticalScrollBar().value()
+            chapter = self.reader_core.chapters[current]
+            self.reader_view.set_content(
+                render_chapter_html(chapter, ranges, -1)
+            )
+            self.settings_controller.apply_settings_to_view()
+            self._update_title_bar()
+            self.reader_view.widget.verticalScrollBar().setValue(scroll_pos)
+        elif "hl_" in self.reader_view._inner_html:
+            # 0 命中：清除上一轮查询残留的高亮渲染
+            scroll_pos = self.reader_view.widget.verticalScrollBar().value()
+            self.reader_view.set_content(
+                self.reader_core.get_current_chapter_html()
+            )
+            self.settings_controller.apply_settings_to_view()
+            self._update_title_bar()
+            self.reader_view.widget.verticalScrollBar().setValue(scroll_pos)
 
     def _go_match(self, delta: int) -> None:
         """Jump to the next (delta=1) or previous (delta=-1) match."""
@@ -1323,12 +1371,8 @@ class MainWindow(QMainWindow):
         """Keep the open search bar consistent after a chapter/book change."""
         if not self._search_bar_active:
             return
+        # _run_search 自带当前章高亮预览渲染，无需再单独渲染
         self._run_search()
-        if not self._matches:
-            return
-        match = self._matches[self._match_pos]
-        if match.chapter_index == self.reader_core.get_current_chapter_index():
-            self._render_match_chapter()
 
     def _restore_reading_state(self) -> None:
         """Restore last opened file, chapter, scroll position, and window geometry on startup."""
@@ -1535,20 +1579,7 @@ class MainWindow(QMainWindow):
 
         self._dialog_open = False
 
-    # ---- Bookmarks (Ctrl+B add / Ctrl+Shift+B list / TitleBar 📌) ----
-
-    def _on_add_bookmark_shortcut(self) -> None:
-        """T shortcut: add a bookmark, unless the user is typing in an editor.
-
-        单键快捷键会抢走所有子控件的按键——搜索框/对话框里打字含 T 时不能
-        触发添加书签。QTextBrowser（阅读区）是只读的 QTextEdit，不拦截。
-        """
-        w = QApplication.focusWidget()
-        if isinstance(w, QLineEdit) or isinstance(w, QAbstractSpinBox):
-            return
-        if isinstance(w, QTextEdit) and not w.isReadOnly():
-            return
-        self._add_bookmark()
+    # ---- Bookmarks (Ctrl+T add / Ctrl+Shift+T list / TitleBar 📌) ----
 
     def _add_bookmark(self) -> None:
         """Add a bookmark at the current position after asking for a name."""
