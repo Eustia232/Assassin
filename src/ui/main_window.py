@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 
 from ..app_paths import get_app_dir, get_data_dir
 from ..hotkey_manager import HotkeyManager
+from ..library import LibraryStore, build_book_rows
 from ..presets import PresetStore, clamp_to_screen
 from ..progress import ProgressStore
 from ..reader import ReaderCore, render_chapter_html
@@ -43,6 +44,7 @@ from ..text_search import (
 
 from .dialogs import (
     AddBookmarkDialog,
+    BookListDialog,
     BookmarkListDialog,
     ChapterListDialog,
     RuleListDialog,
@@ -73,6 +75,7 @@ class MainWindow(QMainWindow):
         self.settings_controller = SettingsController(self.settings_store)
         self.preset_store = PresetStore()
         self.progress_store = ProgressStore()
+        self.library_store = LibraryStore()
         self._current_file: Optional[Path] = None  # Track currently opened file
 
         # Reset auto-hide on each startup (opacity is restored from saved value)
@@ -196,6 +199,10 @@ class MainWindow(QMainWindow):
         self._shortcut_rules = QShortcut(QKeySequence("Ctrl+U"), self)
         self._shortcut_rules.activated.connect(self.open_rule_selector)
 
+        # Book library list (Ctrl+L)
+        self._shortcut_library = QShortcut(QKeySequence("Ctrl+L"), self)
+        self._shortcut_library.activated.connect(self.open_book_list)
+
         # Bookmarks: T adds one at the current position, Ctrl+Shift+B lists all
         self._shortcut_add_bookmark = QShortcut(QKeySequence("Ctrl+T"), self)
         self._shortcut_add_bookmark.activated.connect(self._add_bookmark)
@@ -211,6 +218,9 @@ class MainWindow(QMainWindow):
         self.tray = QSystemTrayIcon(self)
         self.tray.setIcon(QIcon())
         menu = QMenu(self)
+        open_books_act = QAction("打开书籍…", self)
+        open_books_act.triggered.connect(self.open_book_list)
+        menu.addAction(open_books_act)
         exit_act = QAction("Exit", self)
         exit_act.triggered.connect(self.close)
         menu.addAction(exit_act)
@@ -326,6 +336,8 @@ class MainWindow(QMainWindow):
             return
         self._lowered_cache = build_lowered_cache(self.reader_core.chapters)
         self._current_file = path
+        # Register/refresh the book in the library (drives Ctrl+L recency order)
+        self.library_store.add_book(path)
         count = self.reader_core.get_chapter_count()
 
         # Chapter to show: an explicit jump (bookmark) wins, otherwise the
@@ -766,6 +778,27 @@ class MainWindow(QMainWindow):
             opacity = dlg._current_settings.get("window_opacity", 100)
             self.set_window_opacity(opacity)
         self._dialog_open = False
+
+    def open_book_list(self) -> None:
+        """Show the library (Ctrl+L / tray); open or forget the selection."""
+        rows = build_book_rows(self.library_store, self.progress_store)
+
+        self._dialog_open = True
+        self._auto_hide_timer.stop()
+
+        dlg = BookListDialog(rows, self)
+        accepted = dlg.exec()
+
+        self._dialog_open = False
+
+        # Removals take effect immediately, even when the dialog is cancelled
+        for path_str in dlg.removed:
+            self.library_store.remove_book(Path(path_str))
+
+        if accepted:
+            selected = dlg.get_selected_path()
+            if selected:
+                self.open_text_file(Path(selected))
 
     def open_chapter_list(self) -> None:
         """Open chapter list dialog."""

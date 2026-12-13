@@ -271,6 +271,7 @@ class SettingsDialog(QDialog):
             "</style></head><body>"
             "<table>"
             "<tr><td class='key'>Ctrl+O</td><td>打开文件</td></tr>"
+            "<tr><td class='key'>Ctrl+L</td><td>书库列表（双击打开，显示每本书进度）</td></tr>"
             "<tr><td class='key'>Ctrl+P</td><td>打开设置</td></tr>"
             "<tr><td class='key'>Ctrl+I</td><td>章节列表</td></tr>"
             "<tr><td class='key'>Ctrl+U</td><td>切换章节拆分规则</td></tr>"
@@ -560,3 +561,84 @@ class BookmarkListDialog(QDialog):
             return None
         return self._entries[row]
 
+
+
+class BookListDialog(QDialog):
+    """Dialog listing library books; double-click / Enter opens the selection.
+
+    Rows come from ``library.build_book_rows``. Entries whose file is missing
+    are disabled (greyed, tooltip "文件不存在"). Removals are recorded in
+    ``removed`` as path strings; the caller persists via LibraryStore.
+    """
+
+    def __init__(self, rows: List[Dict[str, Any]], parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("书库")
+        self.resize(460, 420)
+        self._rows: List[Dict[str, Any]] = list(rows)
+        self.removed: List[str] = []
+
+        layout = QVBoxLayout(self)
+
+        self.list_widget = QListWidget()
+        layout.addWidget(self.list_widget)
+
+        for row in self._rows:
+            self.list_widget.addItem(self._make_item(row))
+
+        # Preselect the first (most recently opened) row so Enter/double-click
+        # works immediately, mirroring ChapterListDialog's behavior.
+        if self.list_widget.count() > 0:
+            self.list_widget.setCurrentRow(0)
+
+        self.list_widget.itemDoubleClicked.connect(self.accept)
+
+        self._shortcut_enter = QShortcut(QKeySequence(Qt.Key_Return), self)
+        self._shortcut_enter.activated.connect(self.accept)
+
+        self.remove_btn = QPushButton("从书库移除")
+        self.remove_btn.clicked.connect(self._remove_selected)
+        layout.addWidget(self.remove_btn)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    @staticmethod
+    def _make_item(row: Dict[str, Any]) -> QListWidgetItem:
+        """Build one list row; disable it when the book file is gone."""
+        title = str(row.get("title", ""))
+        ratio = float(row.get("scroll_ratio", 0.0))
+        chapter_index = int(row.get("chapter_index", 0))
+        suffix = f" · 已读 {round(ratio * 100)}%（第 {chapter_index + 1} 章）"
+        item = QListWidgetItem(f"{title}{suffix}")
+        if not bool(row.get("exists", False)):
+            item.setFlags(item.flags() & ~Qt.ItemIsEnabled)
+            item.setToolTip("文件不存在")
+        return item
+
+    def _remove_selected(self) -> None:
+        """Forget the selected (enabled) book; the caller persists the change."""
+        row = self.list_widget.currentRow()
+        if row < 0 or row >= len(self._rows):
+            return
+        item = self.list_widget.item(row)
+        if item is None or not (item.flags() & Qt.ItemIsEnabled):
+            return
+        path_str = str(self._rows[row].get("path", ""))
+        self.list_widget.takeItem(row)
+        self._rows.pop(row)
+        self.removed.append(path_str)
+
+    def get_selected_path(self) -> Optional[str]:
+        """Return the selected (enabled) book path, or None when unusable."""
+        row = self.list_widget.currentRow()
+        if row < 0 or row >= len(self._rows):
+            return None
+        item = self.list_widget.item(row)
+        if item is None or not (item.flags() & Qt.ItemIsEnabled):
+            return None
+        return str(self._rows[row].get("path", ""))
