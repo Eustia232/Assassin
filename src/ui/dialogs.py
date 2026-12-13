@@ -284,6 +284,7 @@ class SettingsDialog(QDialog):
             "<tr><td class='key'>Ctrl+T</td><td>添加书签</td></tr>"
             "<tr><td class='key'>Ctrl+Shift+T</td><td>书签列表（双击跳转，跨书自动切书）</td></tr>"
             "<tr><td class='key'>Ctrl+B</td><td>显示 / 隐藏窗口（全局热键，固定不可自定义）</td></tr>"
+            "<tr><td class='key'>Ctrl+Y</td><td>窗口置顶开关（记住偏好）</td></tr>"
             "</table>"
             "<p>自动隐藏：开启后鼠标离开窗口即隐藏（常规页可设置）。</p>"
             "</body></html>"

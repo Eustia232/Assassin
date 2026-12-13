@@ -174,6 +174,15 @@ class TitleBar(QWidget):
         layout.addWidget(self.title_label)
         layout.addStretch()
 
+        # Always-on-top button
+        self.pin_btn = QPushButton("顶")
+        self.pin_btn.setFixedSize(30, 24)
+        self.pin_btn.setStyleSheet(
+            "QPushButton { border: none; background: transparent; } "
+            "QPushButton:hover { background: #ddd; }"
+        )
+        layout.addWidget(self.pin_btn)
+
         # Bookmark list button (same style as the minimize button)
         self.bookmark_btn = QPushButton("📌")
         self.bookmark_btn.setFixedSize(30, 24)

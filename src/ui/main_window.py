@@ -107,6 +107,8 @@ class MainWindow(QMainWindow):
         main_layout.addWidget(self._title_bar)
         # Title-bar 📌 button opens the bookmark list dialog
         self._title_bar.bookmark_btn.clicked.connect(self._open_bookmark_list)
+        # Title-bar 顶 button toggles always-on-top
+        self._title_bar.pin_btn.clicked.connect(self.toggle_always_on_top)
 
         # Reader view (main content area)
         self.reader_view = QtReaderView()
@@ -209,6 +211,10 @@ class MainWindow(QMainWindow):
         self._shortcut_library = QShortcut(QKeySequence("Ctrl+L"), self)
         self._shortcut_library.activated.connect(self.open_book_list)
 
+        # Always-on-top toggle (Ctrl+Y)
+        self._shortcut_on_top = QShortcut(QKeySequence("Ctrl+Y"), self)
+        self._shortcut_on_top.activated.connect(self.toggle_always_on_top)
+
         # Bookmarks: T adds one at the current position, Ctrl+Shift+B lists all
         self._shortcut_add_bookmark = QShortcut(QKeySequence("Ctrl+T"), self)
         self._shortcut_add_bookmark.activated.connect(self._add_bookmark)
@@ -290,6 +296,9 @@ class MainWindow(QMainWindow):
 
         # Restore last reading state
         self._restore_reading_state()
+        # Always-on-top preference (flag must be set before/independent of show)
+        if self.settings_store.get().get("window_on_top", False):
+            self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
         if not self._current_file:
             self._show_welcome_message()
 
@@ -304,6 +313,24 @@ class MainWindow(QMainWindow):
     def set_bg_color(self, color: str) -> None:
         """Set the window frame background color (CSS-style hex string)."""
         self._frame.set_bg_color(QColor(color))
+
+    def _apply_always_on_top(self, on_top: bool) -> None:
+        """Apply the WindowStaysOnTopHint flag, preserving window geometry.
+
+        setWindowFlag re-creates the native window, which resets geometry;
+        the save/restore pair keeps a pinned window where it was.
+        """
+        geo = self.geometry()
+        self.setWindowFlag(Qt.WindowStaysOnTopHint, on_top)
+        if self.isVisible():
+            self.show()
+            self.setGeometry(geo)
+
+    def toggle_always_on_top(self) -> None:
+        """Ctrl+Y: toggle always-on-top and persist the preference."""
+        on_top = not bool(self.settings_store.get().get("window_on_top", False))
+        self._apply_always_on_top(on_top)
+        self.settings_controller.update_setting("window_on_top", on_top)
 
     def apply_geometry(self, x: int, y: int, w: int, h: int) -> None:
         """Apply window geometry, clamped to the available screen area."""
