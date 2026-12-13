@@ -1,5 +1,12 @@
 # Product Change Log
 
+## 2026-12-13
+
+### fix: Clear stale search highlights on zero-match queries
+- Searching a word with no hits in the current chapter (default scope) now clears the previous query's highlights instead of leaving them on screen next to a `0/0` counter, which looked like it was still searching the previous input
+- The counter shows a hint (`0/0（全书N处）`) when the word exists elsewhere in the book under the whole-book scope
+- Scroll position is preserved when the plain view is re-rendered
+
 ## 2026-12-12
 
 ### feat: In-book search, style presets, bookmarks and per-book progress

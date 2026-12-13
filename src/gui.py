@@ -707,9 +707,12 @@ class SearchBar(QWidget):
         data = self._scope_combo.currentData()
         return SCOPE_CHAPTER if data is None else str(data)
 
-    def set_count(self, current: int, total: int) -> None:
+    def set_count(self, current: int, total: int, hint: str = "") -> None:
         """Update the match counter label ("0/0" when there are no matches)."""
-        self._count_label.setText(f"{current}/{total}" if total > 0 else "0/0")
+        text = f"{current}/{total}" if total > 0 else "0/0"
+        if hint:
+            text += hint
+        self._count_label.setText(text)
 
 
 class AddBookmarkDialog(QDialog):
@@ -1214,7 +1217,24 @@ class MainWindow(QMainWindow):
         if self._matches:
             self.search_bar.set_count(self._match_pos + 1, len(self._matches))
         else:
-            self.search_bar.set_count(0, 0)
+            # 0 命中：清除上一轮查询残留的高亮渲染（否则屏幕上是旧高亮 +
+            # "0/0" 计数，看起来像在搜上一次输入的内容），并提示全书命中数。
+            hint = ""
+            if scope == SCOPE_CHAPTER and query:
+                book_count = len(
+                    find_matches(self.reader_core.chapters, query, SCOPE_BOOK, current)
+                )
+                if book_count:
+                    hint = f"（全书{book_count}处）"
+            self.search_bar.set_count(0, 0, hint)
+            if "hl_" in self.reader_view._inner_html:
+                scroll_pos = self.reader_view.widget.verticalScrollBar().value()
+                self.reader_view.set_content(
+                    self.reader_core.get_current_chapter_html()
+                )
+                self.settings_controller.apply_settings_to_view()
+                self._update_title_bar()
+                self.reader_view.widget.verticalScrollBar().setValue(scroll_pos)
 
     def _go_match(self, delta: int) -> None:
         """Jump to the next (delta=1) or previous (delta=-1) match."""
