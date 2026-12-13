@@ -252,7 +252,7 @@ class SettingsDialog(QDialog):
         btn.setText(color)
 
     def _update_preview(self):
-        from .style import wrap_html_with_style
+        from ..style import wrap_html_with_style
 
         html = wrap_html_with_style(
             "<p>Sample text 示例文字</p>", self._current_settings

@@ -222,6 +222,17 @@ def test_always_on_top_toggle_preserves_geometry_and_persists(smoke_window):
     assert geo2 == geo0
 
 
+def test_settings_dialog_constructs_and_renders_preview(smoke_window):
+    """Regression: _update_preview used a stale `from .style import ...`
+    relative import after the gui.py -> src.ui split, crashing on open."""
+    mw, app, book = smoke_window
+    from src.ui.dialogs import SettingsDialog
+
+    dlg = SettingsDialog(mw.settings_controller, mw.preset_store, mw)
+    rendered = dlg.preview.toPlainText()
+    assert "Sample text" in rendered
+
+
 def test_always_on_top_startup_restore(monkeypatch, tmp_path):
     book = tmp_path / "smokebook.txt"
     book.write_text(BOOK_CONTENT, encoding="utf-8")
