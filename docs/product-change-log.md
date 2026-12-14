@@ -9,6 +9,7 @@
 - **校验**：CI 新增 `checksums.txt`（SHA256）随 Release 上传，updater 下载后存在即校验、缺失跳过（向后兼容）；zip 完整性（试开 + 必含 `Assassin.exe`）+ 大小下限双门槛
 - **数据安全**：settings/progress/library/stats/presets/reading_state/TXT 全在 exe 旁但换装永不触碰（有测试逐字节断言）
 - **版本源**：新增 `src/app_version.py`（pyproject 打不进 onefile 包），一致性测试防漂移
+- 评审修复（fresh-context review，3 个 Important）：① zip 条目名含反斜杠一律拒绝——Windows 路径层会把 `assets/..\..\x.exe` 归一化逃出 staging（POSIX 测试看不见此绕过，评审实证）；② release 缺 windows 资产时收敛为错误而非伪成功——避免"发现新版本（点击更新）"死按钮与白耗 6h 频控；③ `_default_apply` 下载→校验→换装胶水路径补 3 个回归测试（校验失败弃装、无校验资产跳过、资产名核对）。全量 191 passed
 - 诚实声明：v0.4.0 首发只能验证"检查→已是最新"路径；完整链路（发现→下载→换装→下次生效）需 v0.4.1 发布后在 Windows 真机端到端验证
 - 测试：`test_updater.py` 32 个（tag 解析/资产选择/错误收敛/下载门槛/校验/换装回滚/自愈）+ `test_update_service.py` 16 个（状态机/频控/模式分发/线程落地）+ 接线 smoke 3 个；全量 186 passed / 5 skipped，ruff 干净
 

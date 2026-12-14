@@ -142,8 +142,16 @@ def fetch_latest_release(
             windows_zip=windows_zip,
             checksums_url=checksums_url,
         )
-        error = None if (tag_name and windows_zip) else "release payload missing tag or windows zip"
-        return UpdateCheckResult(release=release, is_update=False, error=error)
+        if not (tag_name and windows_zip):
+            # A release without its windows zip must converge to an error:
+            # surfacing it would show a dead "点击更新" tray entry and wrongly
+            # consume the 6h frequency gate.
+            return UpdateCheckResult(
+                release=None,
+                is_update=False,
+                error="release payload missing tag or windows zip",
+            )
+        return UpdateCheckResult(release=release, is_update=False, error=None)
     except Exception as exc:  # noqa: BLE001 — converge every failure mode
         return UpdateCheckResult(release=None, is_update=False, error=_short(exc))
 
@@ -273,6 +281,11 @@ def _normalized_members(zf: zipfile.ZipFile) -> Dict[str, str]:
 def _extract_members(zf: zipfile.ZipFile, members: Dict[str, str], staging: Path) -> Optional[str]:
     """Extract wanted members into staging; None = ok, str = error reason."""
     for key, original in members.items():
+        # Backslash entries normalize into traversal targets on Windows
+        # ("assets/..\\..\\x.exe" escapes staging via the Win32 path layer);
+        # legitimate archives use forward slashes exclusively. Reject.
+        if "\\" in key:
+            return f"unsafe zip entry: {original}"
         pure = PurePosixPath(key)
         if pure.is_absolute() or ".." in pure.parts:
             return f"unsafe zip entry: {original}"

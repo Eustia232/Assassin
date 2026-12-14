@@ -328,6 +328,49 @@ def test_stage_and_swap_rejects_zip_slip(tmp_path):
     assert not (app_dir / "evil.txt").exists()
 
 
+def test_stage_and_swap_rejects_backslash_traversal(tmp_path):
+    """Windows-normalizes `assets/..\\..\\evil.exe` outside staging; the
+    guard must reject backslash entry names outright (POSIX tests would
+    otherwise never see this — there backslash is just a literal char)."""
+    app_dir = tmp_path / "app"
+    _fake_install(app_dir)
+    evil = tmp_path / "evil_bs.zip"
+    with zipfile.ZipFile(evil, "w") as zf:
+        zf.writestr("assets/..\\..\\evil.exe", "boom")
+        zf.writestr("Assassin.exe", EXE_BYTES)
+
+    result = updater.stage_and_swap(app_dir, evil)
+
+    assert not result.ok
+    assert not (app_dir / "evil.exe").exists()
+    assert not (tmp_path / "evil.exe").exists()
+
+
+def test_fetch_latest_release_without_windows_zip_converges_to_error():
+    """A release whose windows asset is missing/renamed must not surface as
+    a checkable update: dead-click tray text + wrongly consumed frequency
+    gate were the failure mode."""
+    payload = json.dumps(
+        {
+            "tag_name": "v0.5.0",
+            "assets": [
+                {
+                    "name": "Assassin-v0.5.0-linux.tar.gz",
+                    "browser_download_url": "https://example.invalid/x.tgz",
+                    "size": 1,
+                }
+            ],
+        }
+    ).encode("utf-8")
+    opener = FakeOpener(payload)
+
+    result = updater.fetch_latest_release(opener=opener)
+
+    assert result.release is None
+    assert result.error
+    assert updater.check_for_update(current_version="0.4.0", opener=opener).is_update is False
+
+
 def test_stage_and_swap_rolls_back_on_move_failure(tmp_path, monkeypatch):
     app_dir = tmp_path / "app"
     _fake_install(app_dir)

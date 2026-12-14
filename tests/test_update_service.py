@@ -17,6 +17,7 @@ from PySide6.QtCore import QCoreApplication  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from src.settings_store import SettingsStore  # noqa: E402
+from src import updater as updater_mod  # noqa: E402
 from src.updater import ReleaseInfo, UpdateAsset, UpdateCheckResult  # noqa: E402
 from src.ui.update_service import UpdateService  # noqa: E402
 
@@ -228,3 +229,107 @@ def test_no_update_available_never_applies(tmp_path, app):
     svc._run_check(auto=True)
     assert apply.calls == []
     assert svc.state == "latest"
+
+
+# ---- _default_apply glue (the real download→verify→swap pipeline) ----
+
+
+def _glue_release(tmp_path):
+    """ReleaseInfo WITH a checksums asset + a fake downloaded zip on disk."""
+    zip_path = tmp_path / "Assassin-update.zip"
+    zip_path.write_bytes(b"fake zip bytes")
+    release = ReleaseInfo(
+        tag_name="v0.4.0",
+        windows_zip=UpdateAsset(
+            name="Assassin-v0.4.0-windows.zip",
+            url="https://example.invalid/win.zip",
+            size=55_000_000,
+        ),
+        checksums_url="https://example.invalid/checksums.txt",
+    )
+    return release, zip_path
+
+
+def test_default_apply_checksum_mismatch_aborts_and_cleans_zip(tmp_path, app, monkeypatch):
+    release, zip_path = _glue_release(tmp_path)
+    calls = {}
+
+    monkeypatch.setattr(
+        updater_mod, "download_zip",
+        lambda url, dest_dir, **kw: calls.setdefault("dl", (url, dest_dir)) and zip_path,
+    )
+    monkeypatch.setattr(
+        updater_mod, "download_text", lambda url, **kw: "deadbeef  " + release.windows_zip.name
+    )
+    monkeypatch.setattr(updater_mod, "verify_zip_sha256", lambda *a, **kw: False)
+    swap_calls = []
+    monkeypatch.setattr(updater_mod, "stage_and_swap", lambda *a: swap_calls.append(a))
+
+    svc, _, _, _ = make_service(tmp_path)
+    ok, error = svc._default_apply(release)
+
+    assert ok is False
+    assert "校验和不匹配" in error
+    assert not zip_path.exists(), "rejected zip must be deleted"
+    assert swap_calls == [], "swap must not run when verification fails"
+    assert calls["dl"] == (release.windows_zip.url, tmp_path)
+
+
+def test_default_apply_without_checksums_asset_skips_verify(tmp_path, app, monkeypatch):
+    release, zip_path = _glue_release(tmp_path)
+    release = release.__class__(  # checksums_url=None
+        tag_name=release.tag_name,
+        windows_zip=release.windows_zip,
+        checksums_url=None,
+    )
+    text_calls = []
+    monkeypatch.setattr(updater_mod, "download_zip", lambda url, dest_dir, **kw: zip_path)
+    monkeypatch.setattr(
+        updater_mod, "download_text", lambda url, **kw: text_calls.append(url) or "x"
+    )
+
+    def fake_swap(*a, **kw):
+        from src.updater import SwapResult
+
+        return SwapResult(True, None)
+
+    monkeypatch.setattr(updater_mod, "stage_and_swap", fake_swap)
+
+    svc, _, _, _ = make_service(tmp_path)
+    ok, error = svc._default_apply(release)
+
+    assert (ok, error) == (True, None)
+    assert text_calls == [], "no checksums asset → no verify download"
+
+
+def test_default_apply_success_verifies_asset_name_and_swaps(tmp_path, app, monkeypatch):
+    release, zip_path = _glue_release(tmp_path)
+    verify_args = {}
+    swap_args = {}
+
+    monkeypatch.setattr(updater_mod, "download_zip", lambda url, dest_dir, **kw: zip_path)
+    monkeypatch.setattr(
+        updater_mod, "download_text", lambda url, **kw: "hash  " + release.windows_zip.name
+    )
+
+    def fake_verify(zp, text, asset_name, **kw):
+        verify_args["args"] = (zp, text, asset_name)
+        return True
+
+    def fake_swap(app_dir, zp, **kw):
+        swap_args["args"] = (app_dir, zp)
+        from src.updater import SwapResult
+
+        return SwapResult(True, None)
+
+    monkeypatch.setattr(updater_mod, "verify_zip_sha256", fake_verify)
+    monkeypatch.setattr(updater_mod, "stage_and_swap", fake_swap)
+
+    svc, _, _, _ = make_service(tmp_path)
+    ok, error = svc._default_apply(release)
+
+    assert (ok, error) == (True, None)
+    assert verify_args["args"][2] == release.windows_zip.name, (
+        "must verify against the release asset name, not a local filename"
+    )
+    assert swap_args["args"] == (svc.app_dir, zip_path)
