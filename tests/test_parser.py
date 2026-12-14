@@ -51,7 +51,7 @@ def test_detect_encoding_gbk_book_still_detected(tmp_path):
 
 def test_detect_encoding_read_roundtrip_gbk(tmp_path):
     """Text read via the detected GBK codec must round-trip."""
-    from src.parser import detect_encoding, read_text
+    from src.parser import read_text
 
     original = "第1章 开始\n这是用 GBK 编码写的正文内容。"
     p = tmp_path / "gbk2.txt"
