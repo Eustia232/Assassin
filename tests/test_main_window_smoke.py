@@ -289,6 +289,52 @@ def test_settings_dialog_update_group_roundtrip(smoke_window):
     assert dlg.update_result_label.text()  # result row rendered something
 
 
+def test_settings_dialog_update_now_button_triggers_swap(smoke_window):
+    """The 更新 group must offer a real click target: 立即更新 enabled only
+    while a release is available (the result label is plain text — the
+    v0.4.1 report was '点不了' because users clicked the label)."""
+    mw, app, book = smoke_window
+    from src.ui.dialogs import SettingsDialog
+    from src.updater import ReleaseInfo, UpdateAsset, UpdateCheckResult
+
+    apply_calls = []
+
+    def fake_apply(release):
+        apply_calls.append(release)
+        return (True, None)
+
+    mw.update_service.apply_fn = fake_apply
+
+    dlg = SettingsDialog(
+        mw.settings_controller,
+        mw.preset_store,
+        mw,
+        update_service=mw.update_service,
+    )
+    assert dlg.update_now_btn.isEnabled() is False  # idle: nothing to install
+
+    release = ReleaseInfo(
+        tag_name="v0.4.1",
+        windows_zip=UpdateAsset(
+            name="Assassin-v0.4.1-windows.zip",
+            url="https://example.invalid/win.zip",
+            size=55_000_000,
+        ),
+        checksums_url=None,
+    )
+    mw.update_service.check_fn = lambda: UpdateCheckResult(
+        release=release, is_update=True, error=None
+    )
+    mw.update_service.manual_check()
+    assert pump_until(lambda: mw.update_service.state == "available")
+    app.processEvents()
+    assert dlg.update_now_btn.isEnabled() is True
+
+    dlg.update_now_btn.click()
+    assert pump_until(lambda: len(apply_calls) == 1), "button must run the swap"
+    assert apply_calls[0].tag_name == "v0.4.1"
+
+
 def pump_until(cond, timeout_s=3.0):
     import time
     from PySide6.QtCore import QCoreApplication

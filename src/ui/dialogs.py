@@ -478,6 +478,13 @@ class SettingsDialog(QDialog):
         self.check_now_btn = QPushButton("立即检查更新")
         self.check_now_btn.clicked.connect(svc.manual_check)
         btn_row.addWidget(self.check_now_btn)
+        # Real click target for the "发现新版本（点击更新）" state: the tray
+        # menu carries the same action, but the dialog must be self-sufficient
+        # (v0.4.1 user report: the status text is not clickable).
+        self.update_now_btn = QPushButton("立即更新")
+        self.update_now_btn.setEnabled(False)  # enabled only when available
+        self.update_now_btn.clicked.connect(svc.start_update)
+        btn_row.addWidget(self.update_now_btn)
         btn_row.addStretch()
         layout.addLayout(btn_row)
 
@@ -502,6 +509,7 @@ class SettingsDialog(QDialog):
 
     def _on_update_state_changed(self, state: str, text: str) -> None:
         self.update_result_label.setText(text)
+        self.update_now_btn.setEnabled(state == "available")
 
     def _on_opacity_changed(self, value):
         self._current_settings["window_opacity"] = value

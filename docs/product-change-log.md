@@ -2,6 +2,11 @@
 
 ## 2026-12-14
 
+### fix: 设置页"发现新版本（点击更新）"不可点
+- 用户 v0.4.1 真机报告：状态文本出现在设置对话框里却无处可点——真正的点击入口在托盘菜单，对话框不自足
+- 修复：更新分组新增"立即更新"按钮，仅当 state==available 时可点（idle/checking/downloading/ready 禁用），点击直达 service.start_update（下载→校验→换装）；托盘菜单行为不变
+- 回归测试：按钮初始禁用 → fake check 进入 available → 启用 → 点击触发换装并携带正确 release
+
 ### fix: Ctrl+Y 置顶切换后窗口消失
 - 用户真机报告 + Qt 探针实证：`setWindowFlag` 有隐藏 widget 的副作用（调用后 `isVisible()` 立即变 `False`），而 `_apply_always_on_top` 的可见性判断写在标志变更**之后**——`show()` 分支永远执行不到，窗口停留在隐藏态，需按 Ctrl+B 才能叫回（offscreen 上同样复现，非 Windows 特有）
 - 修复：标志变更**前**抓可见性快照，变更后无条件 `show()` + 原位恢复几何 + `raise_()`（`raise_` 顺带修正重建原生窗口后的 z-order——半透明无边框浮窗被最大化的工作窗口压住时，用户看起来同样是"消失"）
