@@ -2,6 +2,16 @@
 
 ## 2026-12-14
 
+### feat: 自动更新功能（v0.4.0）
+- **评估结论**：仓库公开（无 token 可查 `releases/latest` API + 下载资产）、发布链路确定性命名、onefile exe 走"备份换装"（运行中 exe 可改名不可删）→ 可行，零新依赖（stdlib `urllib` + `threading` + Qt 信号）
+- **模式（默认 提示一键更新）**：启动后台静默检查（仅冻结 exe、6h 频控、5s 超时、失败完全静默）；发现新版本只在托盘菜单标"发现新版本 vX.Y.Z（点击更新）"，点击后下载 → 校验 → 备份换装 → 下次启动生效；**全程零弹窗零气泡**；设置里可切 关闭 / 提示一键更新 / 静默自动
+- **换装协议**（`src/updater.py` 纯逻辑）：解压 staging（zip-slip 防护）→ exe 体积下限校验 → 旧 exe 改名 `.bak` → 新 exe 移入（失败自动改回）→ assets **增量合并**（用户自定义正则规则永不被删）→ `.bak` 留待下次启动清理；启动自愈：exe 缺失且 `.bak` 在场则恢复
+- **校验**：CI 新增 `checksums.txt`（SHA256）随 Release 上传，updater 下载后存在即校验、缺失跳过（向后兼容）；zip 完整性（试开 + 必含 `Assassin.exe`）+ 大小下限双门槛
+- **数据安全**：settings/progress/library/stats/presets/reading_state/TXT 全在 exe 旁但换装永不触碰（有测试逐字节断言）
+- **版本源**：新增 `src/app_version.py`（pyproject 打不进 onefile 包），一致性测试防漂移
+- 诚实声明：v0.4.0 首发只能验证"检查→已是最新"路径；完整链路（发现→下载→换装→下次生效）需 v0.4.1 发布后在 Windows 真机端到端验证
+- 测试：`test_updater.py` 32 个（tag 解析/资产选择/错误收敛/下载门槛/校验/换装回滚/自愈）+ `test_update_service.py` 16 个（状态机/频控/模式分发/线程落地）+ 接线 smoke 3 个；全量 186 passed / 5 skipped，ruff 干净
+
 ### feat: 移除标题栏冗余的"顶"和 📌 按钮（v0.3.1）
 - 右上角原来挤着 4 个按钮："顶"（置顶开关）、📌（书签列表）、"─"（最小化）、"×"（关闭）——前两个与既有快捷键完全重复（`Ctrl+Y` / `Ctrl+Shift+T`），且浮窗场景下按钮越少越不显眼，全部去掉
 - 功能本体不变：置顶开关（`Ctrl+Y`，偏好持久化）与书签列表（`Ctrl+Shift+T`）仍由独立 `QShortcut` 承载，仅删 `TitleBar` 的两个按钮与其 connect 接线
