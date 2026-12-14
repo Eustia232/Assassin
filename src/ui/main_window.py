@@ -365,16 +365,21 @@ class MainWindow(QMainWindow):
         app.setStyleSheet(build_app_qss(is_dark_color(bg)))
 
     def _apply_always_on_top(self, on_top: bool) -> None:
-        """Apply the WindowStaysOnTopHint flag, preserving window geometry.
+        """Apply the WindowStaysOnTopHint flag, preserving visibility+geometry.
 
-        setWindowFlag re-creates the native window, which resets geometry;
-        the save/restore pair keeps a pinned window where it was.
+        setWindowFlag hides the widget as a side effect (probe-verified on
+        Qt 6) and re-creates the native window, resetting geometry and the
+        z-order: snapshot the visible state BEFORE the flag change, then
+        show + restore geometry + raise afterwards. Skipping the show left
+        the reader "hidden" until the next Ctrl+B on real Windows.
         """
+        was_visible = self.isVisible()
         geo = self.geometry()
         self.setWindowFlag(Qt.WindowStaysOnTopHint, on_top)
-        if self.isVisible():
+        if was_visible:
             self.show()
             self.setGeometry(geo)
+            self.raise_()
 
     def toggle_always_on_top(self) -> None:
         """Ctrl+Y: toggle always-on-top and persist the preference.

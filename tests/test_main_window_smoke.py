@@ -200,6 +200,10 @@ def test_always_on_top_toggle_preserves_geometry_and_persists(smoke_window):
     mw.toggle_always_on_top()
     app.processEvents()
     assert bool(mw.windowFlags() & Qt.WindowStaysOnTopHint)
+    # setWindowFlag hides the widget as a side effect (probe-verified on
+    # Qt 6): the toggle must restore visibility, not leave the window
+    # "hidden" until the next Ctrl+B.
+    assert mw.isVisible(), "toggle must not leave the window hidden"
     geo1 = (
         mw.geometry().x(),
         mw.geometry().y(),
@@ -212,6 +216,7 @@ def test_always_on_top_toggle_preserves_geometry_and_persists(smoke_window):
     mw.toggle_always_on_top()
     app.processEvents()
     assert not bool(mw.windowFlags() & Qt.WindowStaysOnTopHint)
+    assert mw.isVisible(), "toggle-off path must also stay visible"
     assert mw.settings_controller.get_settings()["window_on_top"] is False
     geo2 = (
         mw.geometry().x(),
