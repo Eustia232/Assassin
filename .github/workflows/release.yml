@@ -29,11 +29,17 @@ jobs:
           if (-Not (Test-Path "dist\assets")) { New-Item -ItemType Directory -Path "dist\assets" | Out-Null }
           Copy-Item -Recurse -Force "assets\*" "dist\assets\"
           Compress-Archive -Path "dist\Assassin.exe", "dist\assets" -DestinationPath "dist\Assassin-${{ github.ref_name }}-windows.zip"
+      - name: Compute SHA256 checksums
+        run: |
+          $hash = (Get-FileHash "dist\Assassin-${{ github.ref_name }}-windows.zip" -Algorithm SHA256).Hash.ToLower()
+          "$hash  Assassin-${{ github.ref_name }}-windows.zip" | Out-File -Encoding ascii "dist\checksums.txt"
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: assassin-windows
-          path: dist/Assassin-${{ github.ref_name }}-windows.zip
+          path: |
+            dist/Assassin-${{ github.ref_name }}-windows.zip
+            dist/checksums.txt
 
   build-linux:
     runs-on: ubuntu-latest
@@ -152,8 +158,9 @@ jobs:
           set -e
           windows_file="artifacts/Assassin-${TAG}-windows.zip"
           linux_file="artifacts/Assassin-${TAG}-linux.tar.gz"
+          checksums_file="artifacts/checksums.txt"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$windows_file" "$linux_file" --clobber
+            gh release upload "$TAG" "$windows_file" "$linux_file" "$checksums_file" --clobber
           else
-            gh release create "$TAG" "$windows_file" "$linux_file" --title "$TAG" --notes "Automated release."
+            gh release create "$TAG" "$windows_file" "$linux_file" "$checksums_file" --title "$TAG" --notes "Automated release."
           fi
