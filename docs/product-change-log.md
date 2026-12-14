@@ -1,5 +1,14 @@
 # Product Change Log
 
+## 2026-12-14
+
+### feat: 移除标题栏冗余的"顶"和 📌 按钮（v0.3.1）
+- 右上角原来挤着 4 个按钮："顶"（置顶开关）、📌（书签列表）、"─"（最小化）、"×"（关闭）——前两个与既有快捷键完全重复（`Ctrl+Y` / `Ctrl+Shift+T`），且浮窗场景下按钮越少越不显眼，全部去掉
+- 功能本体不变：置顶开关（`Ctrl+Y`，偏好持久化）与书签列表（`Ctrl+Shift+T`）仍由独立 `QShortcut` 承载，仅删 `TitleBar` 的两个按钮与其 connect 接线
+- 新增 `tests/test_title_bar.py` 回归守卫：标题栏不得再出现"顶"/📌 按钮（TDD：先红后绿）
+- 顺手修掉 perf 提交遗留的 `tests/test_parser.py` 未用导入（ruff F401）
+- 全量 133 passed / 5 skipped，`ruff check .` 干净；版本 0.3.0 → 0.3.1
+
 ## 2026-12-13（晚）
 
 ### feat: themed app chrome（界面美化）

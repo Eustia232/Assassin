@@ -109,10 +109,6 @@ class MainWindow(QMainWindow):
         # Custom title bar
         self._title_bar = TitleBar()
         main_layout.addWidget(self._title_bar)
-        # Title-bar 📌 button opens the bookmark list dialog
-        self._title_bar.bookmark_btn.clicked.connect(self._open_bookmark_list)
-        # Title-bar 顶 button toggles always-on-top
-        self._title_bar.pin_btn.clicked.connect(self.toggle_always_on_top)
 
         # Reader view (main content area)
         self.reader_view = QtReaderView()
@@ -976,7 +972,7 @@ class MainWindow(QMainWindow):
 
         self._dialog_open = False
 
-    # ---- Bookmarks (Ctrl+T add / Ctrl+Shift+T list / TitleBar 📌) ----
+    # ---- Bookmarks (Ctrl+T add / Ctrl+Shift+T list) ----
 
     def _add_bookmark(self) -> None:
         """Add a bookmark at the current position after asking for a name."""
