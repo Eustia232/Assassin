@@ -12,17 +12,38 @@ except ImportError:
 
 
 def detect_encoding(file_path: Path) -> str:
-    """Detect file encoding using charset_normalizer, fallback to common encodings."""
+    """Detect file encoding: deterministic fast paths first, heuristic last.
+
+    Order matters:
+    1. utf-8 strict decode — cheap (~7 ms for 3 MB) and unambiguous.
+    2. gb18030 strict decode — gb18030 strictly decodes every gbk/gb2312/
+       cp936 file; charset_normalizer mis-detects small GBK files as cp949
+       (Korean), so the heuristic must NOT run first.
+    3. charset_normalizer full scan — exotic encodings (big5, shift-jis, ...).
+    4. legacy guess chain, then utf-8 as the ultimate fallback.
+    """
     raw = file_path.read_bytes()
 
-    # Try charset_normalizer first
+    try:
+        raw.decode("utf-8")
+        return "utf-8"
+    except UnicodeDecodeError:
+        pass
+
+    try:
+        raw.decode("gb18030")
+        return "gb18030"
+    except UnicodeDecodeError:
+        pass
+
+    # Try charset_normalizer for exotic encodings
     if from_bytes is not None:
         result = from_bytes(raw).best()
         if result is not None:
             return result.encoding
 
     # Fallback: try common encodings
-    for enc in ["utf-8", "gbk", "gb2312", "gb18030", "cp1252"]:
+    for enc in ["gbk", "gb2312", "cp1252"]:
         try:
             raw.decode(enc)
             return enc
