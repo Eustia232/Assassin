@@ -28,7 +28,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..app_version import APP_VERSION
 from ..presets import PRESET_STYLE_KEYS, clamp_to_screen
+from ..updater import RELEASES_PAGE_URL
 
 
 def _localize_buttons(box: QDialogButtonBox) -> None:
@@ -128,12 +130,14 @@ class RuleListDialog(QDialog):
 class SettingsDialog(QDialog):
     """Settings dialog with font, size, colors, and hotkey controls."""
 
-    def __init__(self, settings_controller, preset_store, parent=None):
+    def __init__(self, settings_controller, preset_store, parent=None,
+                 update_service=None):
         super().__init__(parent)
         self.setWindowTitle("Settings")
         self.setMinimumWidth(400)
         self.settings_controller = settings_controller
         self.preset_store = preset_store
+        self.update_service = update_service
         self._current_settings = settings_controller.get_settings().copy()
         self._main_window = parent  # Store reference to MainWindow
 
@@ -242,6 +246,11 @@ class SettingsDialog(QDialog):
         general_layout = QVBoxLayout(general_page)
         general_layout.addLayout(form)
         general_layout.addWidget(presets_group)
+
+        # 更新 group (only when a service is wired in by MainWindow)
+        update_group = self._build_update_group()
+        if update_group is not None:
+            general_layout.addWidget(update_group)
 
         # Preview area
         preview_label = QLabel("预览:")
@@ -441,6 +450,58 @@ class SettingsDialog(QDialog):
             return
         if self.preset_store.delete_preset(name):
             self._refresh_preset_combo()
+
+    # ---- update group ------------------------------------------------------
+
+    def _build_update_group(self):
+        """更新 group: mode picker + manual check; absent without a service."""
+        svc = self.update_service
+        if svc is None:
+            return None
+
+        group = QGroupBox("更新")
+        layout = QVBoxLayout(group)
+
+        self.mode_combo = QComboBox()
+        for label, data in [
+            ("关闭更新", "off"),
+            ("提示一键更新", "notify"),
+            ("静默自动", "auto"),
+        ]:
+            self.mode_combo.addItem(label, data)
+        idx = self.mode_combo.findData(svc.mode())
+        self.mode_combo.setCurrentIndex(idx if idx >= 0 else 1)
+        self.mode_combo.currentIndexChanged.connect(self._on_update_mode_changed)
+        layout.addWidget(self.mode_combo)
+
+        btn_row = QHBoxLayout()
+        self.check_now_btn = QPushButton("立即检查更新")
+        self.check_now_btn.clicked.connect(svc.manual_check)
+        btn_row.addWidget(self.check_now_btn)
+        btn_row.addStretch()
+        layout.addLayout(btn_row)
+
+        self.update_result_label = QLabel(
+            f"当前版本 v{APP_VERSION} · "
+            f"<a href='{RELEASES_PAGE_URL}'>查看发布页</a>"
+        )
+        self.update_result_label.setOpenExternalLinks(True)
+        self.update_result_label.setWordWrap(True)
+        layout.addWidget(self.update_result_label)
+
+        # Receiver context = this dialog: connection dies with the dialog.
+        svc.state_changed.connect(self._on_update_state_changed)
+        return group
+
+    def _on_update_mode_changed(self, index) -> None:
+        if self.update_service is None:
+            return
+        data = self.mode_combo.itemData(index)
+        if data:
+            self.update_service.set_mode(str(data))
+
+    def _on_update_state_changed(self, state: str, text: str) -> None:
+        self.update_result_label.setText(text)
 
     def _on_opacity_changed(self, value):
         self._current_settings["window_opacity"] = value

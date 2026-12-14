@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QTextEdit,
 )
 
+from .. import updater
 from ..app_paths import get_app_dir, get_data_dir
 from ..auto_scroll import AutoScroller
 from ..hotkey_manager import HotkeyManager
@@ -49,6 +50,7 @@ from ..text_search import (
     build_lowered_cache,
     find_matches,
 )
+from .update_service import UpdateService
 
 from .dialogs import (
     AddBookmarkDialog,
@@ -90,6 +92,14 @@ class MainWindow(QMainWindow):
 
         # Reset auto-hide on each startup (opacity is restored from saved value)
         self.settings_store.save({"auto_hide_enabled": False}, debounce_ms=0)
+
+        # Self-heal a swap that crashed between backup and move (no-op when
+        # healthy); then drop a superseded backup once the exe is in place.
+        try:
+            updater.restore_backup_if_missing(app_dir)
+            updater.cleanup_stale_backup(app_dir)
+        except Exception:
+            pass
 
         # Transparent frame as central widget
         self._frame = TransparentFrame()
@@ -272,6 +282,15 @@ class MainWindow(QMainWindow):
         exit_act = QAction("Exit", self)
         exit_act.triggered.connect(self.close)
         menu.addAction(exit_act)
+
+        # Self-update (silent notify model; no windows/balloons ever)
+        menu.addSeparator()
+        self._update_action = QAction("检查更新", self)
+        menu.addAction(self._update_action)
+        self.update_service = UpdateService(app_dir, self.settings_store)
+        self.update_service.state_changed.connect(self._on_update_state)
+        self._update_action.triggered.connect(self.update_service.on_tray_triggered)
+
         self.tray.setContextMenu(menu)
         try:
             self.tray.show()
@@ -313,6 +332,14 @@ class MainWindow(QMainWindow):
             self._show_welcome_message()
         # Chrome theme for the restored background color
         self._apply_theme()
+
+        # Silent background update check (frozen builds only; inert in dev)
+        self.update_service.startup_check()
+
+    def _on_update_state(self, state: str, text: str) -> None:
+        """Tray menu mirrors the update state machine; never pops a window."""
+        self._update_action.setText(text)
+        self._update_action.setEnabled(state not in ("checking", "downloading"))
 
     def set_window_opacity(self, opacity_percent: float) -> None:
         """Set window background opacity (0-100). Text remains opaque."""
@@ -920,7 +947,12 @@ class MainWindow(QMainWindow):
         # Prevent auto-hide while dialog is open
         self._dialog_open = True
         self._auto_hide_timer.stop()
-        dlg = SettingsDialog(self.settings_controller, self.preset_store, self)
+        dlg = SettingsDialog(
+            self.settings_controller,
+            self.preset_store,
+            self,
+            update_service=self.update_service,
+        )
         if dlg.exec():
             # Dialog accepted - apply opacity from dialog's settings
             opacity = dlg._current_settings.get("window_opacity", 100)

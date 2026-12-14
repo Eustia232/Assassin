@@ -1,0 +1,230 @@
+"""UpdateService state-machine tests: injected fakes, no real network.
+
+The service orchestrates check -> notify -> download+swap -> ready entirely
+through two injectable callables (check_fn / apply_fn), so the tray-side
+state machine is verified deterministically here. One test exercises the
+real threaded path (daemon thread + queued signal), the rest drive the
+synchronous core.
+"""
+
+import time
+
+import pytest
+
+pytest.importorskip("PySide6.QtCore")
+
+from PySide6.QtCore import QCoreApplication  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+from src.settings_store import SettingsStore  # noqa: E402
+from src.updater import ReleaseInfo, UpdateAsset, UpdateCheckResult  # noqa: E402
+from src.ui.update_service import UpdateService  # noqa: E402
+
+RELEASE = ReleaseInfo(
+    tag_name="v0.4.0",
+    windows_zip=UpdateAsset(
+        name="Assassin-v0.4.0-windows.zip",
+        url="https://example.invalid/win.zip",
+        size=55_000_000,
+    ),
+    checksums_url=None,
+)
+
+CHECK_OK = UpdateCheckResult(release=RELEASE, is_update=True, error=None)
+CHECK_LATEST = UpdateCheckResult(
+    release=ReleaseInfo("v0.3.1", None, None), is_update=False, error=None
+)
+CHECK_FAIL = UpdateCheckResult(release=None, is_update=False, error="网络超时")
+
+
+@pytest.fixture
+def app(qapp=None):
+    return QApplication.instance() or QApplication([])
+
+
+def pump(app, cond, timeout_s=3.0):
+    """Pump the event loop until cond() is true (for the threaded path)."""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        QCoreApplication.processEvents()
+        if cond():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+class Recorder:
+    def __init__(self, value):
+        self.value = value
+        self.calls = []
+
+    def __call__(self, *args):
+        self.calls.append(args)
+        return self.value
+
+
+def make_service(tmp_path, check_result=CHECK_OK, apply_result=(True, None),
+                 is_frozen=True, clock=None, **kwargs):
+    store = SettingsStore(tmp_path / "settings.json")
+    check = Recorder(check_result)
+    apply = Recorder(apply_result)
+    svc = UpdateService(
+        tmp_path,
+        store,
+        check_fn=check,
+        apply_fn=apply,
+        is_frozen=is_frozen,
+        clock=clock or (lambda: 1_000_000.0),
+        **kwargs,
+    )
+    return svc, check, apply, store
+
+
+def test_startup_check_skipped_when_not_frozen(tmp_path, app):
+    svc, check, apply, _ = make_service(tmp_path, is_frozen=False)
+    svc.startup_check()
+    assert check.calls == []
+    assert svc.state == "idle"
+
+
+def test_startup_check_skipped_when_mode_off(tmp_path, app):
+    svc, check, apply, store = make_service(tmp_path)
+    store.save({"update_mode": "off"}, debounce_ms=0)
+    svc.startup_check()
+    assert check.calls == []
+
+
+def test_startup_check_frequency_gate(tmp_path, app):
+    clock_value = 1_000_000.0
+    svc, check, _, store = make_service(
+        tmp_path, clock=lambda: clock_value
+    )
+    store.save({"update_last_checked": clock_value - 100.0}, debounce_ms=0)
+    svc.startup_check()
+    assert check.calls == [], "a check 100s ago must be inside the 6h gate"
+
+    store.save({"update_last_checked": clock_value - 7 * 3600.0}, debounce_ms=0)
+    svc.startup_check()
+    assert pump(app, lambda: len(check.calls) == 1), (
+        "a check 7h ago must fall outside the gate"
+    )
+
+
+def test_manual_check_ignores_freeze_and_mode(tmp_path, app):
+    svc, check, _, store = make_service(tmp_path, is_frozen=False)
+    store.save({"update_mode": "off"}, debounce_ms=0)
+    svc.manual_check()
+    assert len(check.calls) == 1
+
+
+def test_run_check_available_emits_state_and_stamps_timestamp(tmp_path, app):
+    svc, _, _, store = make_service(tmp_path)
+    seen = []
+    svc.state_changed.connect(lambda s, t: seen.append((s, t)))
+    svc._run_check(auto=True)
+    assert svc.state == "available"
+    assert seen[-1][0] == "available"
+    assert "v0.4.0" in seen[-1][1]
+    assert store.get()["update_last_checked"] == 1_000_000.0
+
+
+def test_run_check_latest_version_state(tmp_path, app):
+    svc, _, _, _ = make_service(tmp_path, check_result=CHECK_LATEST)
+    svc._run_check(auto=True)
+    assert svc.state == "latest"
+
+
+def test_check_failure_auto_is_silent_and_unstamped(tmp_path, app):
+    """Background failure must fall back to idle (no tray noise)."""
+    svc, _, _, store = make_service(tmp_path, check_result=CHECK_FAIL)
+    svc._run_check(auto=True)
+    assert svc.state == "idle"
+    assert "update_last_checked" not in store.get()
+
+
+def test_check_failure_manual_is_visible(tmp_path, app):
+    svc, _, _, _ = make_service(tmp_path, check_result=CHECK_FAIL)
+    svc._run_check(auto=False)
+    assert svc.state == "failed"
+    assert "网络超时" in svc.last_text
+
+
+def test_start_update_success_reaches_ready(tmp_path, app):
+    svc, _, apply, _ = make_service(tmp_path)
+    svc._run_check(auto=True)  # populates _last_release, state available
+    svc._run_apply()
+    assert len(apply.calls) == 1
+    assert apply.calls[0][0].tag_name == "v0.4.0"
+    assert svc.state == "ready"
+    assert "v0.4.0" in svc.last_text
+
+
+def test_start_update_failure_state(tmp_path, app):
+    svc, _, _, _ = make_service(
+        tmp_path, apply_result=(False, "disk full")
+    )
+    svc._run_check(auto=True)
+    svc._run_apply()
+    assert svc.state == "failed"
+    assert "disk full" in svc.last_text
+
+
+def test_tray_trigger_dispatch_by_state(tmp_path, app):
+    svc, check, apply, _ = make_service(tmp_path)
+
+    svc.state = "idle"
+    svc.on_tray_triggered()
+    assert len(check.calls) == 1 and apply.calls == []
+
+    svc._run_check(auto=True)  # -> available
+    svc.on_tray_triggered()
+    assert len(apply.calls) == 1
+
+    svc.state = "downloading"
+    svc.on_tray_triggered()
+    assert len(apply.calls) == 1, "busy states must not re-trigger"
+
+
+def test_auto_mode_runs_apply_after_check(tmp_path, app):
+    """notify vs auto: auto proceeds to download+swap without a click."""
+    svc, check, apply, store = make_service(tmp_path)
+    store.save({"update_mode": "auto"}, debounce_ms=0)
+    svc._run_check(auto=True)
+    assert len(apply.calls) == 1
+    assert svc.state == "ready"
+
+
+def test_notify_mode_waits_for_click(tmp_path, app):
+    svc, _, apply, store = make_service(tmp_path)
+    store.save({"update_mode": "notify"}, debounce_ms=0)
+    svc._run_check(auto=True)
+    assert apply.calls == [] and svc.state == "available"
+
+
+def test_set_mode_persists_and_validates(tmp_path, app):
+    svc, _, _, store = make_service(tmp_path)
+    svc.set_mode("off")
+    assert store.get()["update_mode"] == "off"
+    svc.set_mode("bogus")
+    assert store.get()["update_mode"] == "off", "invalid mode must be ignored"
+    svc.set_mode("auto")
+    assert store.get()["update_mode"] == "auto"
+
+
+def test_threaded_startup_check_lands_ready_in_auto_mode(tmp_path, app):
+    """The real path: daemon thread -> queued signal -> apply thread -> ready."""
+    svc, check, apply, store = make_service(tmp_path)
+    store.save({"update_mode": "auto"}, debounce_ms=0)
+    svc.startup_check()
+    reached = pump(app, lambda: svc.state == "ready")
+    assert reached, f"state stuck at {svc.state!r}: {svc.last_text!r}"
+    assert len(check.calls) == 1
+    assert len(apply.calls) == 1
+    assert store.get()["update_last_checked"] == 1_000_000.0
+
+
+def test_no_update_available_never_applies(tmp_path, app):
+    svc, check, apply, _ = make_service(tmp_path, check_result=CHECK_LATEST)
+    svc._run_check(auto=True)
+    assert apply.calls == []
+    assert svc.state == "latest"

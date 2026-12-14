@@ -233,6 +233,101 @@ def test_settings_dialog_constructs_and_renders_preview(smoke_window):
     assert "Sample text" in rendered
 
 
+def test_update_service_wired_to_tray_action(smoke_window):
+    """Tray menu carries the update action; state changes re-text it."""
+    mw, app, book = smoke_window
+    svc = mw.update_service
+    assert svc is not None and svc.is_frozen is False  # dev build: inert
+    action = mw._update_action
+    assert action.text() == "检查更新"
+
+    svc._set_state("available", "发现新版本 v0.4.0（点击更新）")
+    app.processEvents()
+    assert action.text() == "发现新版本 v0.4.0（点击更新）"
+
+    svc._set_state("ready", "已就绪 v0.4.0，下次启动生效")
+    app.processEvents()
+    assert action.text() == "已就绪 v0.4.0，下次启动生效"
+
+
+def test_settings_dialog_update_group_roundtrip(smoke_window):
+    """The 更新 group drives the service: mode persists, check button runs."""
+    mw, app, book = smoke_window
+    from src.ui.dialogs import SettingsDialog
+    from src.updater import UpdateCheckResult
+
+    dlg = SettingsDialog(
+        mw.settings_controller,
+        mw.preset_store,
+        mw,
+        update_service=mw.update_service,
+    )
+    assert dlg.mode_combo.currentData() == "notify"
+
+    dlg.mode_combo.setCurrentIndex(0)  # 关闭更新
+    assert mw.settings_store.get()["update_mode"] == "off"
+
+    dlg.mode_combo.setCurrentIndex(2)  # 静默自动
+    assert mw.settings_store.get()["update_mode"] == "auto"
+
+    # 立即检查 → service.manual_check()（注入桩函数，不打真网络）
+    calls = []
+
+    def fake_check():
+        calls.append(1)
+        return UpdateCheckResult(release=None, is_update=False, error="测试桩")
+
+    mw.update_service.check_fn = fake_check
+    dlg.check_now_btn.click()
+    assert pump_until(lambda: len(calls) >= 1), "check button must run a check"
+    app.processEvents()
+    assert dlg.update_result_label.text()  # result row rendered something
+
+
+def pump_until(cond, timeout_s=3.0):
+    import time
+    from PySide6.QtCore import QCoreApplication
+
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        QCoreApplication.processEvents()
+        if cond():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def test_startup_self_heal_restores_missing_exe(monkeypatch, tmp_path):
+    """A crashed swap (exe gone, .bak present) is healed before the UI shows."""
+    book = tmp_path / "healbook.txt"
+    book.write_text(BOOK_CONTENT, encoding="utf-8")
+    (tmp_path / "Assassin.exe.bak").write_bytes(b"OLD-EXE")
+
+    for module, names in [
+        ("src.ui.main_window", ["get_app_dir", "get_data_dir"]),
+        ("src.progress", ["get_app_dir"]),
+        ("src.presets", ["get_app_dir"]),
+        ("src.library", ["get_app_dir"]),
+        ("src.stats", ["get_app_dir"]),
+    ]:
+        import importlib
+
+        mod = importlib.import_module(module)
+        for name in names:
+            monkeypatch.setattr(mod, name, lambda: tmp_path)
+
+    from src.gui import MainWindow
+
+    _app = QApplication.instance() or QApplication([])
+    mw = MainWindow()
+    mw._stats_buffer_seconds = 0.0
+    mw._scroll_timer.stop()
+    mw._stats_timer.stop()
+
+    assert (tmp_path / "Assassin.exe").read_bytes() == b"OLD-EXE"
+    assert not (tmp_path / "Assassin.exe.bak").exists()
+
+
 def test_always_on_top_startup_restore(monkeypatch, tmp_path):
     book = tmp_path / "smokebook.txt"
     book.write_text(BOOK_CONTENT, encoding="utf-8")
