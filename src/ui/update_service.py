@@ -1,12 +1,12 @@
-"""Tray-side update state machine: check -> notify -> download+swap -> ready.
+"""Update state machine: check -> notify -> download+swap -> ready.
 
 Pure orchestration: the network and filesystem work lives in ``src/updater``
 and arrives here through two injectable callables (``check_fn`` /
 ``apply_fn``), which keeps this class fully testable offscreen without real
 network access.
 
-States (``state``) and their tray-menu texts (``last_text``, also broadcast
-via the ``state_changed`` signal):
+States (``state``) and their texts (``last_text``, also broadcast via the
+``state_changed`` signal — rendered by the settings-dialog 更新 group):
 
 - ``idle``        检查更新
 - ``checking``    正在检查更新…
@@ -17,9 +17,9 @@ via the ``state_changed`` signal):
 - ``failed``      更新失败：<reason>
 
 Stealth contract: nothing here opens a window or balloon — state changes
-surface only as tray-menu text (and the settings-dialog row, if open). A
-failed *background* check falls back to ``idle`` silently; only a manual
-check surfaces ``failed``.
+surface only as the settings-dialog row text. There is no tray icon (user
+decision, v0.4.2). A failed *background* check falls back to ``idle``
+silently; only a manual check surfaces ``failed``.
 
 Threading: ``startup_check`` / ``manual_check`` / ``start_update`` spawn
 daemon threads; the worker threads emit ``state_changed`` whose queued
@@ -133,14 +133,6 @@ class UpdateService(QObject):
             return
         self._set_state("downloading", _DOWNLOADING_TEXT)
         self._spawn(self._apply_worker, release)
-
-    def on_tray_triggered(self) -> None:
-        """Dispatch the tray menu click by current state."""
-        if self.state in ("idle", "failed", "latest"):
-            self.manual_check()
-        elif self.state == "available":
-            self.start_update()
-        # checking / downloading / ready: no-op
 
     # ---- state machine core (synchronous, testable) ------------------------
 

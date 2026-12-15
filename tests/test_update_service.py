@@ -170,19 +170,19 @@ def test_start_update_failure_state(tmp_path, app):
     assert "disk full" in svc.last_text
 
 
-def test_tray_trigger_dispatch_by_state(tmp_path, app):
+def test_manual_check_dispatch_by_state(tmp_path, app):
     svc, check, apply, _ = make_service(tmp_path)
 
     svc.state = "idle"
-    svc.on_tray_triggered()
+    svc.manual_check()
     assert len(check.calls) == 1 and apply.calls == []
 
     svc._run_check(auto=True)  # -> available
-    svc.on_tray_triggered()
+    svc.start_update()
     assert len(apply.calls) == 1
 
     svc.state = "downloading"
-    svc.on_tray_triggered()
+    svc.start_update()
     assert len(apply.calls) == 1, "busy states must not re-trigger"
 
 

@@ -5,22 +5,18 @@ from typing import List, Optional, Tuple
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import (
-    QAction,
     QColor,
     QCursor,
     QGuiApplication,
-    QIcon,
     QKeySequence,
     QShortcut,
 )
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
-    QMenu,
-    QMessageBox,
     QMainWindow,
+    QMessageBox,
     QSizePolicy,
-    QSystemTrayIcon,
     QVBoxLayout,
     QAbstractSpinBox,
     QComboBox,
@@ -272,30 +268,10 @@ class MainWindow(QMainWindow):
         _saved_opacity = self.settings_store.get().get("window_opacity", 100)
         self.set_window_opacity(_saved_opacity)
 
-        # Tray
-        self.tray = QSystemTrayIcon(self)
-        self.tray.setIcon(QIcon())
-        menu = QMenu(self)
-        open_books_act = QAction("打开书籍…", self)
-        open_books_act.triggered.connect(self.open_book_list)
-        menu.addAction(open_books_act)
-        exit_act = QAction("Exit", self)
-        exit_act.triggered.connect(self.close)
-        menu.addAction(exit_act)
-
-        # Self-update (silent notify model; no windows/balloons ever)
-        menu.addSeparator()
-        self._update_action = QAction("检查更新", self)
-        menu.addAction(self._update_action)
+        # Self-update (silent notify model). By user decision the app ships
+        # WITHOUT a tray icon: the settings dialog is the sole update
+        # surface, and no windows/balloons ever appear.
         self.update_service = UpdateService(app_dir, self.settings_store)
-        self.update_service.state_changed.connect(self._on_update_state)
-        self._update_action.triggered.connect(self.update_service.on_tray_triggered)
-
-        self.tray.setContextMenu(menu)
-        try:
-            self.tray.show()
-        except Exception:
-            pass
 
         # Auto-hide using QTimer (thread-safe for Qt)
         self._auto_hide_timer = QTimer(self)
@@ -335,11 +311,6 @@ class MainWindow(QMainWindow):
 
         # Silent background update check (frozen builds only; inert in dev)
         self.update_service.startup_check()
-
-    def _on_update_state(self, state: str, text: str) -> None:
-        """Tray menu mirrors the update state machine; never pops a window."""
-        self._update_action.setText(text)
-        self._update_action.setEnabled(state not in ("checking", "downloading"))
 
     def set_window_opacity(self, opacity_percent: float) -> None:
         """Set window background opacity (0-100). Text remains opaque."""
@@ -965,7 +936,7 @@ class MainWindow(QMainWindow):
         self._dialog_open = False
 
     def open_book_list(self) -> None:
-        """Show the library (Ctrl+L / tray); open or forget the selection."""
+        """Show the library (Ctrl+L); open or forget the selection."""
         rows = build_book_rows(self.library_store, self.progress_store)
 
         self._dialog_open = True

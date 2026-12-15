@@ -238,21 +238,18 @@ def test_settings_dialog_constructs_and_renders_preview(smoke_window):
     assert "Sample text" in rendered
 
 
-def test_update_service_wired_to_tray_action(smoke_window):
-    """Tray menu carries the update action; state changes re-text it."""
+def test_no_tray_icon_and_update_service_wired(smoke_window):
+    """User decision (v0.4.2): the app ships WITHOUT a tray icon — the
+    settings dialog is the sole update surface. The update service stays
+    wired and its state machine keeps running headless."""
     mw, app, book = smoke_window
+    assert not hasattr(mw, "tray"), "tray icon removed by user decision"
+    assert not hasattr(mw, "_update_action")
     svc = mw.update_service
     assert svc is not None and svc.is_frozen is False  # dev build: inert
-    action = mw._update_action
-    assert action.text() == "检查更新"
-
-    svc._set_state("available", "发现新版本 v0.4.0（点击更新）")
+    svc._set_state("available", "发现新版本 v0.4.2（点击更新）")
     app.processEvents()
-    assert action.text() == "发现新版本 v0.4.0（点击更新）"
-
-    svc._set_state("ready", "已就绪 v0.4.0，下次启动生效")
-    app.processEvents()
-    assert action.text() == "已就绪 v0.4.0，下次启动生效"
+    assert svc.state == "available"  # state machine works without the tray
 
 
 def test_settings_dialog_update_group_roundtrip(smoke_window):
