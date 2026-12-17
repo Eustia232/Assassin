@@ -484,3 +484,53 @@ def test_shortcuts_help_page_lists_enter_paging(smoke_window):
     help_text = dlg.tabs.widget(1).toPlainText()
     assert "向下翻页 80%" in help_text
     assert "搜索：下一条" in help_text  # 搜索框内回车语义保留
+
+
+# ---- 更新下载进度条（v0.4.4：仅设置页内）----
+
+
+def test_update_progress_bar_shows_during_download_and_hides(smoke_window):
+    mw, app, book = smoke_window
+    from src.ui.dialogs import SettingsDialog
+
+    svc = mw.update_service
+    dlg = SettingsDialog(
+        mw.settings_controller, mw.preset_store, mw, update_service=svc
+    )
+    dlg.show()
+    app.processEvents()
+    bar = dlg.update_progress_bar
+    assert not bar.isVisible(), "idle: no progress bar"
+
+    svc._set_state("downloading", "正在下载更新…")
+    app.processEvents()
+    assert bar.isVisible(), "downloading: bar appears (busy before first progress)"
+
+    svc.download_progress.emit(25_000_000, 55_000_000)
+    app.processEvents()
+    assert bar.value() == round(25_000_000 * 100 / 55_000_000)
+
+    svc._set_state("ready", "已就绪 v0.4.4，下次启动生效")
+    app.processEvents()
+    assert not bar.isVisible()
+    dlg.close()
+
+
+def test_update_group_replays_service_state_on_open(smoke_window):
+    """重开设置页必须回放服务当前状态与进度（修"关页后看不到进度"缺口）。"""
+    mw, app, book = smoke_window
+    from src.ui.dialogs import SettingsDialog
+
+    svc = mw.update_service
+    svc._set_state("downloading", "正在下载更新…")
+    svc.last_progress = (11_000_000, 55_000_000)
+
+    dlg = SettingsDialog(
+        mw.settings_controller, mw.preset_store, mw, update_service=svc
+    )
+    dlg.show()
+    app.processEvents()
+    assert dlg.update_result_label.text() == "正在下载更新…"
+    assert dlg.update_progress_bar.isVisible()
+    assert dlg.update_progress_bar.value() == round(11_000_000 * 100 / 55_000_000)
+    dlg.close()

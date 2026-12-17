@@ -8,6 +8,7 @@ synchronous core.
 """
 
 import time
+import threading
 
 import pytest
 
@@ -333,3 +334,65 @@ def test_default_apply_success_verifies_asset_name_and_swaps(tmp_path, app, monk
         "must verify against the release asset name, not a local filename"
     )
     assert swap_args["args"] == (svc.app_dir, zip_path)
+
+
+# ---- download progress (v0.4.4) ----
+
+
+def test_default_apply_emits_and_caches_download_progress(tmp_path, app, monkeypatch):
+    release, zip_path = _glue_release(tmp_path)
+    captured = {}
+
+    def fake_download_zip(url, dest_dir, **kw):
+        captured.update(kw)
+        kw["progress"](1024, 55_000_000)
+        return zip_path
+
+    monkeypatch.setattr(updater_mod, "download_zip", fake_download_zip)
+
+    def fake_swap(*a, **kw):
+        from src.updater import SwapResult
+
+        return SwapResult(True, None)
+
+    monkeypatch.setattr(updater_mod, "stage_and_swap", fake_swap)
+
+    svc, _, _, _ = make_service(tmp_path)
+    seen = []
+    svc.download_progress.connect(lambda done, total: seen.append((done, total)))
+    ok, error = svc._default_apply(release)
+
+    assert (ok, error) == (True, None)
+    assert seen == [(1024, 55_000_000)], "worker-side progress must emit the signal"
+    assert svc.last_progress == (1024, 55_000_000)
+    assert captured["total_bytes"] == release.windows_zip.size
+    assert callable(captured["progress"])
+
+
+def test_start_update_resets_last_progress(tmp_path, app):
+    """start_update 必须把 last_progress 归零（确定性：门控住 apply 线程）。"""
+    release_gate = threading.Event()
+    entered = threading.Event()
+
+    def gated_apply(release):
+        entered.set()
+        release_gate.wait(3.0)
+        return (True, None)
+
+    store = SettingsStore(tmp_path / "settings.json")
+    svc = UpdateService(
+        tmp_path,
+        store,
+        check_fn=Recorder(CHECK_OK),
+        apply_fn=gated_apply,
+        is_frozen=True,
+        clock=lambda: 1_000_000.0,
+    )
+    svc._last_release = RELEASE
+    svc.last_progress = (99, 100)
+    svc.start_update()
+    assert svc.last_progress == (0, 0), "a fresh download starts from zero"
+    assert svc.state == "downloading"
+    assert pump(app, lambda: entered.is_set()), "worker must be inside gated_apply"
+    release_gate.set()
+    assert pump(app, lambda: svc.state == "ready")

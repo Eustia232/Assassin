@@ -416,3 +416,67 @@ def test_cleanup_stale_backup(tmp_path):
     assert not (app_dir / "Assassin.exe.bak").exists()
     # no bak present: silent no-op
     assert updater.cleanup_stale_backup(app_dir) is False
+
+
+# ---- download progress (v0.4.4) ----
+
+
+class _MidwayFailStream:
+    """Serves the payload like BytesIO, then raises once half is consumed."""
+
+    def __init__(self, payload: bytes):
+        self._payload = payload
+        self._buf = io.BytesIO(payload)
+
+    def read(self, n=-1):
+        data = self._buf.read(n)
+        if self._buf.tell() > len(self._payload) // 2:
+            raise OSError("boom midstream")
+        return data
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def test_download_zip_reports_progress(tmp_path):
+    payload = _win_zip_bytes()
+    declared_total = len(payload) + 12345  # caller-known size (asset.size)
+    calls = []
+    dest = updater.download_zip(
+        "https://example.invalid/x.zip",
+        tmp_path,
+        opener=FakeOpener(payload),
+        progress=lambda done, total: calls.append((done, total)),
+        total_bytes=declared_total,
+    )
+    assert dest is not None
+    assert calls, "progress must be reported while streaming"
+    dones = [done for done, _ in calls]
+    assert dones == sorted(dones), "done must be monotonic non-decreasing"
+    assert all(done > 0 for done in dones)
+    assert {total for _, total in calls} == {declared_total}
+    assert calls[-1] == (len(payload), declared_total)
+
+
+def test_download_zip_no_completion_report_after_midstream_failure(tmp_path):
+    payload = _win_zip_bytes()
+
+    class FailingOpener:
+        def __call__(self, req, timeout=None):
+            return _MidwayFailStream(payload)
+
+    calls = []
+    dest = updater.download_zip(
+        "https://example.invalid/x.zip",
+        tmp_path,
+        opener=FailingOpener(),
+        progress=lambda done, total: calls.append((done, total)),
+    )
+    assert dest is None
+    assert calls, "some progress must land before the failure"
+    assert calls[-1][0] < len(payload), "no completion report after failure"
+    leftovers = [p.name for p in tmp_path.iterdir()]
+    assert leftovers == [], "failed downloads must not leave partial files"

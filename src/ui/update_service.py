@@ -54,6 +54,7 @@ class UpdateService(QObject):
     """Owns the update state machine; safe to construct in dev (inert)."""
 
     state_changed = Signal(str, str)  # (state, human-readable tray text)
+    download_progress = Signal(int, int)  # (done bytes, total bytes; 0 = unknown)
 
     def __init__(
         self,
@@ -78,12 +79,18 @@ class UpdateService(QObject):
         self.clock = clock
         self.state = "idle"
         self.last_text = _IDLE_TEXT
+        self.last_progress: Tuple[int, int] = (0, 0)
         self._last_release: Optional[ReleaseInfo] = None
 
     def _default_apply(self, release: ReleaseInfo) -> Tuple[bool, Optional[str]]:
         """Download -> optional checksum verify -> backup-and-swap."""
         assert release.windows_zip is not None  # guarded by start_update
-        zip_path = updater.download_zip(release.windows_zip.url, self.app_dir)
+        zip_path = updater.download_zip(
+            release.windows_zip.url,
+            self.app_dir,
+            progress=self._emit_download_progress,
+            total_bytes=int(release.windows_zip.size or 0),
+        )
         if zip_path is None:
             return False, "下载失败（网络超时或磁盘不可写）"
         if release.checksums_url:
@@ -131,6 +138,7 @@ class UpdateService(QObject):
             return
         if self.state in ("checking", "downloading"):
             return
+        self.last_progress = (0, 0)  # a fresh download starts from zero
         self._set_state("downloading", _DOWNLOADING_TEXT)
         self._spawn(self._apply_worker, release)
 
@@ -181,6 +189,15 @@ class UpdateService(QObject):
 
     def _apply_worker(self, release: ReleaseInfo) -> None:
         self._run_apply()
+
+    def _emit_download_progress(self, done: int, total: int) -> None:
+        """Download progress hook (worker thread): cache + signal to GUI.
+
+        The queued connection delivers on the GUI thread; the cache lets a
+        freshly opened settings dialog replay the current progress.
+        """
+        self.last_progress = (int(done), int(total))
+        self.download_progress.emit(int(done), int(total))
 
     def _set_state(self, state: str, text: str) -> None:
         self.state = state

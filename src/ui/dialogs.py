@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QProgressBar,
     QPushButton,
     QSpinBox,
     QTabWidget,
@@ -489,6 +490,11 @@ class SettingsDialog(QDialog):
         btn_row.addStretch()
         layout.addLayout(btn_row)
 
+        # 下载进度（v0.4.4）：仅设置页内可见（隐身契约）；total 未知转忙碌
+        self.update_progress_bar = QProgressBar()
+        self.update_progress_bar.hide()
+        layout.addWidget(self.update_progress_bar)
+
         self.update_result_label = QLabel(
             f"当前版本 v{APP_VERSION} · "
             f"<a href='{RELEASES_PAGE_URL}'>查看发布页</a>"
@@ -499,6 +505,11 @@ class SettingsDialog(QDialog):
 
         # Receiver context = this dialog: connection dies with the dialog.
         svc.state_changed.connect(self._on_update_state_changed)
+        svc.download_progress.connect(self._on_download_progress)
+        # 打开对话框即回放服务当前状态与进度（修"关页后看不到进度"缺口）
+        self._on_update_state_changed(svc.state, svc.last_text)
+        if svc.state == "downloading":
+            self._on_download_progress(*svc.last_progress)
         return group
 
     def _on_update_mode_changed(self, index) -> None:
@@ -511,6 +522,19 @@ class SettingsDialog(QDialog):
     def _on_update_state_changed(self, state: str, text: str) -> None:
         self.update_result_label.setText(text)
         self.update_now_btn.setEnabled(state == "available")
+        # 进度条只在下载阶段显示
+        if state == "downloading":
+            self.update_progress_bar.show()
+        else:
+            self.update_progress_bar.hide()
+
+    def _on_download_progress(self, done: int, total: int) -> None:
+        """下载进度：total 已知显示百分比，未知转忙碌指示（setRange(0,0)）。"""
+        if total > 0:
+            self.update_progress_bar.setRange(0, 100)
+            self.update_progress_bar.setValue(min(100, round(done * 100 / total)))
+        else:
+            self.update_progress_bar.setRange(0, 0)
 
     def _on_opacity_changed(self, value):
         self._current_settings["window_opacity"] = value

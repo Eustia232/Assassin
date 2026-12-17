@@ -2,6 +2,15 @@
 
 ## 2026-12-17
 
+### feat: 更新下载进度条（设置页内，v0.4.4）
+- 设置 → 更新分组内嵌进度条：下载期间实时显示百分比（分块流式读取，256KiB 粒度回调）；total 未知（无 Content-Length 且资产元数据缺失）转忙碌指示；ready/failed/idle 隐藏
+- 进度来源：HTTP Content-Length 优先，回退 GitHub 资产元数据 size 再回退 0；worker 线程经新增 `download_progress` 信号队列投递 GUI 线程（与 state_changed 同模式），`last_progress` 缓存供回放
+- 顺带修复"关页后看不到进度"缺口：重开设置页即回放服务当前状态文案与进度（此前状态行永远显示默认"当前版本"文案）
+- 下载实现从 `shutil.copyfileobj` 改为分块循环，完成时补报真实字节数；失败路径 .part 清理行为不变（测试守卫）；注入式 `apply_fn` 签名不变，进度只在默认 `_default_apply` 路径产生
+- 隐身契约不变（用户决策）：不开设置页看不到任何东西，不碰阅读界面
+- 测试：updater 进度回调 2 个（单调递增 / 末次真实字节数 / 中途失败不报完成）、service 2 个（_default_apply 发信号+缓存 / start_update 归零，门控线程保证确定性）、smoke 2 个（downloading 显示 → ready 隐藏 / 打开即回放）；全量 203 passed / 5 skipped（原有缺书跳过）/ ruff 干净
+- 版本 0.4.3 → 0.4.4
+
 ### feat: 回车键向下翻页 80%（v0.4.3）
 - 新增翻页键：主回车（Key_Return）向下翻 80% 视口（pageStep 的 80%，保留 20% 上下文重叠），只向下、无向上对应键；章末停在原地不滚章、无书/内容不足一屏时 no-op（章末行为为用户决策）
 - 冲突规避：窗口级回车快捷键会先于 returnPressed 吃掉按键——`_on_return_key` 检测焦点在搜索输入框时转调既有 `_on_search_return()`，搜索框内"搜索/下一条"语义与 IME 提交时序兼容逻辑零改动

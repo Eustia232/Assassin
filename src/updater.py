@@ -42,6 +42,7 @@ DOWNLOAD_TIMEOUT_S = 60.0
 MIN_EXE_BYTES = 10 * 1024 * 1024  # onefile build is tens of MB
 MIN_ZIP_BYTES = 10 * 1024 * 1024  # compressed exe dominates the zip size
 CHECKSUMS_ASSET = "checksums.txt"
+DOWNLOAD_CHUNK_BYTES = 256 * 1024  # progress granularity for the streaming copy
 
 EXE_NAME = "Assassin.exe"
 ASSETS_DIRNAME = "assets"
@@ -177,17 +178,39 @@ def download_file(
     dest: Path,
     timeout: float = DOWNLOAD_TIMEOUT_S,
     opener: Callable[..., Any] = urllib.request.urlopen,
+    progress: Optional[Callable[[int, int], None]] = None,
+    total_bytes: Optional[int] = None,
 ) -> Path:
     """Stream url -> dest via a .part file; raise UpdaterError on any failure.
 
     A successful download passes the size floor and opens as a real zip
-    containing ``Assassin.exe``.
+    containing ``Assassin.exe``. ``progress(done, total)`` fires once per
+    chunk and once after the stream ends with the actual byte count;
+    ``total`` prefers the response Content-Length, falls back to
+    ``total_bytes`` (the release asset's declared size), else 0 (unknown).
     """
     req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
     part = dest.with_suffix(dest.suffix + ".part")
     try:
         with opener(req, timeout=timeout) as resp, open(part, "wb") as f:
-            shutil.copyfileobj(resp, f)
+            headers = getattr(resp, "headers", None)
+            try:
+                total = int(headers.get("Content-Length") or 0) if headers else 0
+            except (TypeError, ValueError):
+                total = 0
+            if not total:
+                total = int(total_bytes or 0)
+            done = 0
+            while True:
+                chunk = resp.read(DOWNLOAD_CHUNK_BYTES)
+                if not chunk:
+                    break
+                f.write(chunk)
+                done += len(chunk)
+                if progress is not None:
+                    progress(done, total)
+            if progress is not None:
+                progress(done, total)  # final honest count (may differ from total)
         if part.stat().st_size < MIN_ZIP_BYTES:
             raise UpdaterError("download truncated (size below floor)")
         with zipfile.ZipFile(part) as zf:
@@ -209,11 +232,18 @@ def download_zip(
     dest_dir: Path,
     timeout: float = DOWNLOAD_TIMEOUT_S,
     opener: Callable[..., Any] = urllib.request.urlopen,
+    progress: Optional[Callable[[int, int], None]] = None,
+    total_bytes: Optional[int] = None,
 ) -> Optional[Path]:
     """download_file converged: None on any failure, partial files removed."""
     try:
         return download_file(
-            url, dest_dir / ZIP_FILENAME, timeout=timeout, opener=opener
+            url,
+            dest_dir / ZIP_FILENAME,
+            timeout=timeout,
+            opener=opener,
+            progress=progress,
+            total_bytes=total_bytes,
         )
     except UpdaterError:
         return None
