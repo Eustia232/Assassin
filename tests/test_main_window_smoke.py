@@ -16,6 +16,7 @@ import pytest
 pytest.importorskip("PySide6.QtWidgets")
 
 from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtGui import QKeySequence  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLineEdit  # noqa: E402
 
 from src.ui.dialogs import BookListDialog  # noqa: E402
@@ -402,3 +403,84 @@ def test_always_on_top_startup_restore(monkeypatch, tmp_path):
     SettingsStore(tmp_path / "settings.json").save({"window_on_top": True}, debounce_ms=0)
     mw = MainWindow()
     assert bool(mw.windowFlags() & Qt.WindowStaysOnTopHint)
+
+
+# ---- 回车翻页键（v0.4.3）：向下翻 80%，只向下；章末停在原地 ----
+
+
+def test_return_shortcut_pages_down_80_percent(smoke_window):
+    """主回车向下翻 80% 视口：步进、累积与快捷键接线。"""
+    mw, app, book = smoke_window
+    mw.open_text_file(book)
+    app.processEvents()
+
+    assert mw._shortcut_page_down.key() == QKeySequence(Qt.Key_Return)
+    bar = mw.reader_view.widget.verticalScrollBar()
+    assert bar.maximum() > 0, "fixture 书必须可滚动，否则步进断言无意义"
+
+    step = round(bar.pageStep() * 0.8)
+    mw._on_return_key()
+    app.processEvents()
+    assert bar.value() == step
+
+    mw._on_return_key()
+    app.processEvents()
+    assert bar.value() == min(bar.maximum(), 2 * step)
+
+
+def test_enter_pages_down_clamps_at_bottom_without_chapter_turn(smoke_window):
+    """章末（滚动条到底）再按回车：停在原地，不滚章（用户决策）。"""
+    mw, app, book = smoke_window
+    mw.open_text_file(book)
+    app.processEvents()
+    bar = mw.reader_view.widget.verticalScrollBar()
+    bar.setValue(bar.maximum())
+    app.processEvents()
+
+    mw._on_return_key()
+    app.processEvents()
+    assert bar.value() == bar.maximum()
+    assert mw.reader_core.get_current_chapter_index() == 0
+
+
+def test_enter_in_search_edit_keeps_search_semantics(smoke_window):
+    """搜索输入框聚焦时回车仍是"搜索/下一条"，不走翻页分支。"""
+    mw, app, book = smoke_window
+    mw.open_text_file(book)
+    app.processEvents()
+
+    mw._open_search()
+    app.processEvents()
+    assert QApplication.focusWidget() is mw.search_bar._query_edit
+
+    page_calls = []
+    mw._page_down = lambda: page_calls.append(1)  # 翻页分支侦探
+
+    mw.search_bar._query_edit.setText("滚动正文行")
+    mw._on_return_key()
+    app.processEvents()
+
+    assert mw._search_query == "滚动正文行"  # 搜索路径跑了
+    assert mw.search_bar._count_label.text().startswith("1/")
+    assert page_calls == []  # 没有翻页
+    mw._close_search()
+
+
+def test_enter_without_book_is_noop(smoke_window):
+    """无书打开（欢迎页，无可滚动内容）：回车 no-op 不崩。"""
+    mw, app, _book = smoke_window
+    assert mw.reader_view.widget.verticalScrollBar().maximum() == 0
+    mw._on_return_key()
+    app.processEvents()
+    assert mw.reader_view.widget.verticalScrollBar().value() == 0
+
+
+def test_shortcuts_help_page_lists_enter_paging(smoke_window):
+    """设置对话框快捷键帮助页列出回车翻页语义。"""
+    mw, app, book = smoke_window
+    from src.ui.dialogs import SettingsDialog
+
+    dlg = SettingsDialog(mw.settings_controller, mw.preset_store, mw)
+    help_text = dlg.tabs.widget(1).toPlainText()
+    assert "向下翻页 80%" in help_text
+    assert "搜索：下一条" in help_text  # 搜索框内回车语义保留

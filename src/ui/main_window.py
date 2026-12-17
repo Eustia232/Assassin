@@ -205,6 +205,10 @@ class MainWindow(QMainWindow):
         self._shortcut_next = QShortcut(QKeySequence(Qt.Key_Right), self)
         self._shortcut_next.activated.connect(self.go_next_chapter)
 
+        # 翻页键（主回车）：向下翻 80% 视口；搜索输入框聚焦时保持搜索语义
+        self._shortcut_page_down = QShortcut(QKeySequence(Qt.Key_Return), self)
+        self._shortcut_page_down.activated.connect(self._on_return_key)
+
         # Chapter list shortcut (Ctrl+I)
         self._shortcut_toc = QShortcut(QKeySequence("Ctrl+I"), self)
         self._shortcut_toc.activated.connect(self.open_chapter_list)
@@ -520,6 +524,32 @@ class MainWindow(QMainWindow):
             self._refresh_search_after_chapter_change()
             # Save reading state after chapter change
             self._save_reading_state()
+
+    # ---- Paging (主回车：向下翻 80%，只向下；章末停在原地) ----
+
+    def _on_return_key(self) -> None:
+        """回车分流：搜索输入框聚焦时保持搜索语义，否则向下翻页。
+
+        窗口级 Return 快捷键会先于 returnPressed 吃掉按键，因此焦点在
+        搜索输入框时必须显式转调 _on_search_return，搜索行为才不回退。
+        """
+        if QApplication.focusWidget() is self.search_bar._query_edit:
+            self._on_search_return()
+            return
+        self._page_down()
+
+    def _page_down(self) -> None:
+        """向下翻页 80% 视口（pageStep 是滚动条自身的一页定义）。
+
+        只向下：章末（value 已到底）与无书/内容不足一屏（maximum<=0）
+        都原地不动，不滚章（用户决策，2026-12-17）。
+        """
+        bar = self.reader_view.widget.verticalScrollBar()
+        maximum = bar.maximum()
+        if maximum <= 0:
+            return
+        step = max(1, round(bar.pageStep() * 0.8))
+        bar.setValue(min(maximum, bar.value() + step))
 
     # ---- Auto-scroll (S toggle, +/- speed, chapter-end advance) ----
 
@@ -1107,4 +1137,3 @@ def run_app():
     mw = MainWindow()
     mw.show()
     return app.exec()
-
