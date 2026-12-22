@@ -6,4 +6,4 @@ updates this file and pyproject.toml together;
 tests/test_app_version.py fails if they drift apart.
 """
 
-APP_VERSION = "0.4.4"
+APP_VERSION = "0.4.5"
