@@ -405,6 +405,107 @@ def test_always_on_top_startup_restore(monkeypatch, tmp_path):
     assert bool(mw.windowFlags() & Qt.WindowStaysOnTopHint)
 
 
+def test_startup_restores_geometry_after_applying_on_top_flag(
+    monkeypatch, tmp_path
+):
+    """Saved geometry must win over native-window recreation on startup.
+
+    setWindowFlag can rebuild the native window and drop its geometry (the
+    same effect the Ctrl+Y toggle already guards against). Applying the
+    on-top flag AFTER restoring geometry therefore loses the remembered
+    position on platforms where the flag change resets it.
+    """
+    book = tmp_path / "smokebook.txt"
+    book.write_text(BOOK_CONTENT, encoding="utf-8")
+    for module in ["src.ui.main_window", "src.progress", "src.presets",
+                   "src.library", "src.stats"]:
+        import importlib
+
+        mod = importlib.import_module(module)
+        monkeypatch.setattr(mod, "get_app_dir", lambda: tmp_path)
+    import importlib
+
+    monkeypatch.setattr(
+        importlib.import_module("src.ui.main_window"), "get_data_dir",
+        lambda: tmp_path,
+    )
+
+    from src.reading_state import ReadingState
+    from src.settings_store import SettingsStore
+    from src.gui import MainWindow
+
+    SettingsStore(tmp_path / "settings.json").save(
+        {"window_on_top": True}, debounce_ms=0
+    )
+    ReadingState(tmp_path / "reading_state.json").save_state(
+        file_path=None,
+        chapter_index=0,
+        scroll_position=0,
+        window_geometry={"x": 333, "y": 222, "width": 700, "height": 500},
+    )
+
+    original_set_window_flag = MainWindow.setWindowFlag
+
+    def set_window_flag_resetting_geometry(self, flag, on=True):
+        original_set_window_flag(self, flag, on)
+        if flag == Qt.WindowStaysOnTopHint and on:
+            self.setGeometry(0, 0, 900, 600)
+
+    monkeypatch.setattr(
+        MainWindow, "setWindowFlag", set_window_flag_resetting_geometry
+    )
+    _app = QApplication.instance() or QApplication([])
+    mw = MainWindow()
+    try:
+        assert mw.geometry().getRect() == (333, 222, 700, 500)
+    finally:
+        mw._stats_buffer_seconds = 0.0
+        mw._scroll_timer.stop()
+        mw._stats_timer.stop()
+        if hasattr(mw, "_geometry_save_timer"):
+            mw._geometry_save_timer.stop()
+        mw.close()
+
+
+def test_save_reading_state_uses_normal_geometry_when_maximized(smoke_window):
+    """Minimized/maximized windows must persist their normal geometry."""
+    mw, app, book = smoke_window
+    mw.open_text_file(book)
+    app.processEvents()
+    mw.setGeometry(123, 45, 640, 480)
+    app.processEvents()
+    mw.showMaximized()
+    app.processEvents()
+    assert mw.geometry().getRect() != (123, 45, 640, 480)
+
+    mw._save_reading_state()
+    assert mw.reading_state.get_state()["window_geometry"] == {
+        "x": 123,
+        "y": 45,
+        "width": 640,
+        "height": 480,
+    }
+
+
+def test_window_move_persists_geometry_before_close(smoke_window):
+    """Geometry is saved after a move without waiting for closeEvent."""
+    mw, app, book = smoke_window
+    mw.move(222, 111)
+    app.processEvents()
+    assert pump_until(
+        lambda: (
+            mw.reading_state.path.exists()
+            and json.loads(
+                mw.reading_state.path.read_text(encoding="utf-8")
+            )
+            .get("window_geometry", {})
+            .get("x")
+            == 222
+        ),
+        timeout_s=2.0,
+    )
+
+
 # ---- 回车翻页键（v0.4.3）：向下翻 80%，只向下；章末停在原地 ----
 
 

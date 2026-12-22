@@ -176,11 +176,15 @@ class TitleBar(QWidget):
 
         # Book name (bold) — progress lives in the muted status label
         self.title_label = QLabel("Reader")
+        # Labels are decoration only: let mouse events hit the TitleBar so
+        # dragging works over the rich-text book name and the status too.
+        self.title_label.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         layout.addWidget(self.title_label)
         layout.addStretch()
 
         self.status_label = QLabel("")
         self.status_label.setObjectName("titleStatus")
+        self.status_label.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         layout.addWidget(self.status_label)
 
         # Minimize button
@@ -266,4 +270,3 @@ class SearchBar(QWidget):
         if hint:
             text += hint
         self._count_label.setText(text)
-

@@ -1,7 +1,7 @@
 """MainWindow orchestration and the application entry point."""
 
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import (
@@ -63,6 +63,7 @@ from .widgets import QtReaderView, SearchBar, TitleBar, TransparentFrame
 class MainWindow(QMainWindow):
     def __init__(self, settings_path: Optional[Path] = None):
         super().__init__()
+        self._geometry_save_enabled = False
         self.setWindowTitle("Reader")
         self.resize(900, 600)
         self.setMinimumSize(200, 100)
@@ -303,11 +304,22 @@ class MainWindow(QMainWindow):
         self._auto_save_timer.timeout.connect(self._save_reading_state)
         self._auto_save_timer.start()
 
-        # Restore last reading state
-        self._restore_reading_state()
-        # Always-on-top preference (flag must be set before/independent of show)
+        # Persist geometry shortly after a move/resize so the last position is
+        # already on disk even if the process ends without closeEvent.
+        self._geometry_save_timer = QTimer(self)
+        self._geometry_save_timer.setSingleShot(True)
+        self._geometry_save_timer.setInterval(400)
+        self._geometry_save_timer.timeout.connect(self._save_window_geometry)
+
+        # Always-on-top must be applied before restoring geometry: changing
+        # the flag can recreate the native window and reset its geometry on
+        # some platforms, so the saved position has to be applied afterwards.
         if self.settings_store.get().get("window_on_top", False):
             self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+
+        # Restore last reading state
+        self._restore_reading_state()
+        self._geometry_save_enabled = True
         if not self._current_file:
             self._show_welcome_message()
         # Chrome theme for the restored background color
@@ -925,17 +937,11 @@ class MainWindow(QMainWindow):
         """Save current reading state."""
         scroll_pos = self.reader_view.widget.verticalScrollBar().value()
         chapter_idx = self.reader_core.current_index if self.reader_core.chapters else 0
-        geo = self.geometry()
         self.reading_state.save_state(
             file_path=self._current_file,
             chapter_index=chapter_idx,
             scroll_position=scroll_pos,
-            window_geometry={
-                "x": geo.x(),
-                "y": geo.y(),
-                "width": geo.width(),
-                "height": geo.height(),
-            },
+            window_geometry=self._current_window_geometry(),
         )
         # Per-book progress persistence (skipped when no book is open)
         if self._current_file:
@@ -943,8 +949,49 @@ class MainWindow(QMainWindow):
                 self._current_file, chapter_idx, self._current_scroll_ratio()
             )
 
+    def _current_window_geometry(self) -> Dict[str, int]:
+        """Geometry to persist, using the normal rect while minimized/maximized."""
+        if self.isMinimized() or self.isMaximized():
+            geo = self.normalGeometry()
+            if not geo.isValid():
+                geo = self.geometry()
+        else:
+            geo = self.geometry()
+        return {
+            "x": geo.x(),
+            "y": geo.y(),
+            "width": geo.width(),
+            "height": geo.height(),
+        }
+
+    def _save_window_geometry(self) -> None:
+        """Persist the current reading state and geometry after a move/resize."""
+        if not self._geometry_save_enabled:
+            return
+        self.reading_state.save_state(
+            file_path=self._current_file,
+            chapter_index=(
+                self.reader_core.current_index if self.reader_core.chapters else 0
+            ),
+            scroll_position=self.reader_view.widget.verticalScrollBar().value(),
+            window_geometry=self._current_window_geometry(),
+        )
+
+    def _schedule_geometry_save(self) -> None:
+        if self._geometry_save_enabled:
+            self._geometry_save_timer.start()
+
+    def moveEvent(self, event) -> None:
+        super().moveEvent(event)
+        self._schedule_geometry_save()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._schedule_geometry_save()
+
     def closeEvent(self, event):
         """Save reading state when window is closed."""
+        self._geometry_save_timer.stop()
         self._flush_stats()
         self._save_reading_state()
         super().closeEvent(event)
@@ -1081,12 +1128,16 @@ class MainWindow(QMainWindow):
 
     def _do_hide(self) -> None:
         try:
+            self._geometry_save_timer.stop()
+            self._save_reading_state()
             self.hide()
         except Exception:
             pass
 
     def _toggle_visibility(self) -> None:
         if self.isVisible():
+            self._geometry_save_timer.stop()
+            self._save_reading_state()
             self.hide()
         else:
             self.show()
