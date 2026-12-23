@@ -351,11 +351,13 @@ def stage_and_swap(app_dir: Path, zip_path: Path) -> SwapResult:
 
     See the module docstring for the swap protocol. On any failure the
     original install is left byte-identical (rollback via the backup).
+    Never raises: unexpected filesystem errors converge to a SwapResult so
+    the update worker can surface a failure text instead of dying.
     """
     staging = app_dir / STAGING_DIRNAME
-    shutil.rmtree(staging, ignore_errors=True)
-    staging.mkdir(parents=True, exist_ok=True)
     try:
+        shutil.rmtree(staging, ignore_errors=True)
+        staging.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(zip_path) as zf:
             members = _normalized_members(zf)
             if EXE_NAME not in members:
@@ -365,6 +367,8 @@ def stage_and_swap(app_dir: Path, zip_path: Path) -> SwapResult:
                 return SwapResult(False, error)
     except zipfile.BadZipFile:
         return SwapResult(False, "update zip is not a valid zip")
+    except Exception as exc:  # noqa: BLE001 — filesystem errors must converge
+        return SwapResult(False, f"could not extract update: {_short(exc)}")
 
     staged_exe = staging / EXE_NAME
     try:
@@ -376,11 +380,17 @@ def stage_and_swap(app_dir: Path, zip_path: Path) -> SwapResult:
     exe = app_dir / EXE_NAME
     backup = app_dir / BACKUP_NAME
     if not exe.exists() and backup.exists():
-        backup.rename(exe)  # self-heal a previous crashed swap before swapping
+        try:
+            backup.rename(exe)  # self-heal a previous crashed swap before swapping
+        except OSError as exc:
+            return SwapResult(False, f"could not restore backup: {_short(exc)}")
     if not exe.exists():
         return SwapResult(False, "no existing install to update")
 
-    backup.unlink(missing_ok=True)  # stale backup from an earlier swap
+    try:
+        backup.unlink(missing_ok=True)  # stale backup from an earlier swap
+    except OSError as exc:
+        return SwapResult(False, f"could not remove stale backup: {_short(exc)}")
     try:
         exe.rename(backup)
     except OSError as exc:

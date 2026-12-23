@@ -116,7 +116,7 @@ def test_manual_check_ignores_freeze_and_mode(tmp_path, app):
     svc, check, _, store = make_service(tmp_path, is_frozen=False)
     store.save({"update_mode": "off"}, debounce_ms=0)
     svc.manual_check()
-    assert len(check.calls) == 1
+    assert pump(app, lambda: len(check.calls) == 1)
 
 
 def test_run_check_available_emits_state_and_stamps_timestamp(tmp_path, app):
@@ -176,11 +176,11 @@ def test_manual_check_dispatch_by_state(tmp_path, app):
 
     svc.state = "idle"
     svc.manual_check()
-    assert len(check.calls) == 1 and apply.calls == []
+    assert pump(app, lambda: len(check.calls) == 1) and apply.calls == []
 
     svc._run_check(auto=True)  # -> available
     svc.start_update()
-    assert len(apply.calls) == 1
+    assert pump(app, lambda: len(apply.calls) == 1)
 
     svc.state = "downloading"
     svc.start_update()
@@ -192,8 +192,7 @@ def test_auto_mode_runs_apply_after_check(tmp_path, app):
     svc, check, apply, store = make_service(tmp_path)
     store.save({"update_mode": "auto"}, debounce_ms=0)
     svc._run_check(auto=True)
-    assert len(apply.calls) == 1
-    assert svc.state == "ready"
+    assert pump(app, lambda: len(apply.calls) == 1 and svc.state == "ready")
 
 
 def test_notify_mode_waits_for_click(tmp_path, app):
@@ -396,3 +395,130 @@ def test_start_update_resets_last_progress(tmp_path, app):
     assert pump(app, lambda: entered.is_set()), "worker must be inside gated_apply"
     release_gate.set()
     assert pump(app, lambda: svc.state == "ready")
+
+
+# ---- hardening (v0.4.6): applying state + worker exception convergence ----
+
+
+def test_default_apply_sets_applying_state_before_swap(tmp_path, app, monkeypatch):
+    release, zip_path = _glue_release(tmp_path)
+    seen = {}
+
+    monkeypatch.setattr(updater_mod, "download_zip", lambda url, dest_dir, **kw: zip_path)
+    monkeypatch.setattr(
+        updater_mod, "download_text", lambda url, **kw: "hash  " + release.windows_zip.name
+    )
+    monkeypatch.setattr(updater_mod, "verify_zip_sha256", lambda *a, **kw: True)
+
+    def fake_swap(*a, **kw):
+        from src.updater import SwapResult
+
+        seen["state"] = svc.state
+        seen["text"] = svc.last_text
+        return SwapResult(True, None)
+
+    monkeypatch.setattr(updater_mod, "stage_and_swap", fake_swap)
+    svc, _, _, _ = make_service(tmp_path)
+    ok, error = svc._default_apply(release)
+
+    assert (ok, error) == (True, None)
+    assert seen["state"] == "applying"
+    assert "校验" in seen["text"]
+
+
+def test_apply_exception_converges_to_failed_without_dying(tmp_path, app):
+    def exploding_apply(release):
+        raise RuntimeError("boom in swap")
+
+    store = SettingsStore(tmp_path / "settings.json")
+    svc = UpdateService(
+        tmp_path,
+        store,
+        check_fn=Recorder(CHECK_OK),
+        apply_fn=exploding_apply,
+        is_frozen=True,
+        clock=lambda: 1_000_000.0,
+    )
+    svc._run_check(auto=True)
+    svc._run_apply()
+    assert svc.state == "failed"
+    assert "boom in swap" in svc.last_text
+
+
+def test_threaded_apply_exception_never_sticks_downloading(tmp_path, app):
+    def exploding_apply(release):
+        raise OSError("file locked")
+
+    store = SettingsStore(tmp_path / "settings.json")
+    svc = UpdateService(
+        tmp_path,
+        store,
+        check_fn=Recorder(CHECK_OK),
+        apply_fn=exploding_apply,
+        is_frozen=True,
+        clock=lambda: 1_000_000.0,
+    )
+    svc._run_check(auto=True)
+    svc.start_update()
+    assert pump(app, lambda: svc.state == "failed"), f"stuck at {svc.state!r}"
+    assert "file locked" in svc.last_text
+
+
+def test_check_exception_converges(tmp_path, app):
+    def exploding_check():
+        raise ConnectionError("dns down")
+
+    store = SettingsStore(tmp_path / "settings.json")
+    svc = UpdateService(
+        tmp_path,
+        store,
+        check_fn=exploding_check,
+        apply_fn=Recorder((True, None)),
+        is_frozen=True,
+        clock=lambda: 1_000_000.0,
+    )
+    svc._run_check(auto=False)
+    assert svc.state == "failed" and "dns down" in svc.last_text
+    svc._run_check(auto=True)
+    assert svc.state == "idle"
+
+
+def test_applying_state_blocks_concurrent_triggers(tmp_path, app):
+    svc, check, apply, _ = make_service(tmp_path)
+    svc.state = "applying"
+    svc.manual_check()
+    svc.start_update()
+    assert check.calls == [] and apply.calls == []
+
+
+def test_auto_mode_emits_restart_after_ready(tmp_path, app):
+    svc, _check, apply, store = make_service(tmp_path)
+    store.save({"update_mode": "auto"}, debounce_ms=0)
+    seen = []
+    svc.restart_requested.connect(lambda: seen.append(1))
+    svc._run_check(auto=True)
+    assert pump(app, lambda: seen == [1] and svc.state == "ready")
+    assert len(apply.calls) == 1
+
+
+def test_notify_mode_never_auto_restarts(tmp_path, app):
+    svc, _check, apply, store = make_service(tmp_path)
+    store.save({"update_mode": "notify"}, debounce_ms=0)
+    seen = []
+    svc.restart_requested.connect(lambda: seen.append(1))
+    svc._run_check(auto=True)
+    svc.start_update()
+    assert pump(app, lambda: svc.state == "ready")
+    assert len(apply.calls) == 1
+    assert seen == []
+
+
+def test_request_restart_only_when_frozen(tmp_path, app):
+    svc, _check, _apply, _store = make_service(tmp_path, is_frozen=False)
+    seen = []
+    svc.restart_requested.connect(lambda: seen.append(1))
+    svc.request_restart()
+    assert seen == [], "dev build must stay inert"
+    svc.is_frozen = True
+    svc.request_restart()
+    assert seen == [1]

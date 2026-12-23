@@ -635,3 +635,192 @@ def test_update_group_replays_service_state_on_open(smoke_window):
     assert dlg.update_progress_bar.isVisible()
     assert dlg.update_progress_bar.value() == round(11_000_000 * 100 / 55_000_000)
     dlg.close()
+
+
+# ---- 阅读位置恢复（v0.4.6）----
+
+
+def _stop_window_timers(mw):
+    mw._stats_buffer_seconds = 0.0
+    for name in (
+        "_scroll_timer",
+        "_stats_timer",
+        "_geometry_save_timer",
+        "_reading_save_timer",
+        "_scroll_restore_timer",
+        "_auto_save_timer",
+        "_mouse_check_timer",
+        "_auto_hide_timer",
+    ):
+        timer = getattr(mw, name, None)
+        if timer is not None:
+            timer.stop()
+
+
+def test_restore_roundtrip_across_restarts(smoke_window):
+    """读到 13 章关闭，下次打开仍回到 13 章与章内位置（回归：会话落后）。"""
+    mw0, app, book = smoke_window
+    _stop_window_timers(mw0)
+    from src.gui import MainWindow
+
+    mw1 = MainWindow()
+    mw1.show()
+    app.processEvents()
+    try:
+        mw1.open_text_file(book)
+        app.processEvents()
+        mw1.reader_core.set_chapter_index(1)
+        mw1._reload_chapter_view()
+        app.processEvents()
+        bar = mw1.reader_view.widget.verticalScrollBar()
+        assert bar.maximum() > 0
+        target = round(bar.maximum() * 0.4)
+        bar.setValue(target)
+        app.processEvents()
+    finally:
+        _stop_window_timers(mw1)
+        mw1.close()
+        app.processEvents()
+
+    mw2 = MainWindow()
+    mw2.show()
+    try:
+        app.processEvents()
+        assert pump_until(
+            lambda: mw2.reader_core.current_index == 1
+            and abs(mw2.reader_view.widget.verticalScrollBar().value() - target) <= 2,
+            timeout_s=2.0,
+        ), (
+            "first restore failed: chapter",
+            mw2.reader_core.current_index,
+            "scroll",
+            mw2.reader_view.widget.verticalScrollBar().value(),
+        )
+        mw2.go_next_chapter()
+        app.processEvents()
+        bar2 = mw2.reader_view.widget.verticalScrollBar()
+        target2 = round(bar2.maximum() * 0.6)
+        bar2.setValue(target2)
+        app.processEvents()
+    finally:
+        _stop_window_timers(mw2)
+        mw2.close()
+        app.processEvents()
+
+    mw3 = MainWindow()
+    mw3.show()
+    try:
+        app.processEvents()
+        assert pump_until(
+            lambda: mw3.reader_core.current_index == 2
+            and abs(mw3.reader_view.widget.verticalScrollBar().value() - target2) <= 2,
+            timeout_s=2.0,
+        ), (
+            "second restore failed: chapter",
+            mw3.reader_core.current_index,
+            "scroll",
+            mw3.reader_view.widget.verticalScrollBar().value(),
+        )
+    finally:
+        _stop_window_timers(mw3)
+        mw3.close()
+        app.processEvents()
+
+
+def test_restore_prefers_fresh_progress_over_legacy_reading_state(smoke_window):
+    """旧版 reading_state.json（无时间戳）过期时，进度以 progress.json 为准。"""
+    mw0, app, book = smoke_window
+    _stop_window_timers(mw0)
+    from src.gui import MainWindow
+    from src.progress import ProgressStore
+
+    ProgressStore().save_progress(book, 2, 0.5)
+    (book.parent / "reading_state.json").write_text(
+        json.dumps(
+            {
+                "last_file": str(book.resolve()),
+                "chapter_index": 1,
+                "scroll_position": 1234,
+                "window_geometry": {
+                    "x": 10,
+                    "y": 10,
+                    "width": 800,
+                    "height": 500,
+                },
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    mw = MainWindow()
+    mw.show()
+    try:
+        app.processEvents()
+        bar = mw.reader_view.widget.verticalScrollBar()
+        assert pump_until(
+            lambda: mw.reader_core.current_index == 2
+            and abs(bar.value() - round(0.5 * bar.maximum())) <= 2,
+            timeout_s=2.0,
+        ), (
+            "stale reading_state overrode fresh progress: chapter",
+            mw.reader_core.current_index,
+            "scroll",
+            bar.value(),
+            "max",
+            bar.maximum(),
+        )
+    finally:
+        _stop_window_timers(mw)
+        mw.close()
+        app.processEvents()
+
+
+def test_scroll_position_is_saved_while_reading(smoke_window):
+    """滚动后防抖落盘：即使异常退出也不会丢掉整个会话的位置。"""
+    mw, app, book = smoke_window
+    mw.open_text_file(book)
+    app.processEvents()
+    bar = mw.reader_view.widget.verticalScrollBar()
+    target_ratio = 0.25
+    bar.setValue(round(bar.maximum() * target_ratio))
+    app.processEvents()
+    state_path = book.parent / "reading_state.json"
+
+    def saved():
+        if not state_path.exists():
+            return False
+        data = json.loads(state_path.read_text(encoding="utf-8"))
+        ratio = data.get("scroll_ratio")
+        return ratio is not None and abs(ratio - target_ratio) < 0.02
+
+    assert pump_until(saved, timeout_s=2.5), state_path.read_text(encoding="utf-8")
+
+
+def test_settings_restart_button_enabled_only_when_ready(smoke_window):
+    """换装就绪后设置页提供“立即重启生效”，其余状态禁用。"""
+    mw, app, book = smoke_window
+    from src.ui.dialogs import SettingsDialog
+
+    svc = mw.update_service
+    svc.is_frozen = True
+    try:
+        svc.restart_requested.disconnect(mw._restart_for_update)
+    except (RuntimeError, TypeError):
+        pass
+    dlg = SettingsDialog(
+        mw.settings_controller, mw.preset_store, mw, update_service=svc
+    )
+    dlg.show()
+    app.processEvents()
+    assert not dlg.restart_now_btn.isEnabled(), "only ready enables restart"
+
+    svc._set_state("ready", "已就绪 v0.4.6，下次启动生效")
+    app.processEvents()
+    assert dlg.restart_now_btn.isEnabled()
+
+    seen = []
+    svc.restart_requested.connect(lambda: seen.append(1))
+    dlg.restart_now_btn.click()
+    app.processEvents()
+    assert seen == [1], "clicking restart must ask the service to relaunch"
+    dlg.close()

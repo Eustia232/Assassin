@@ -480,3 +480,23 @@ def test_download_zip_no_completion_report_after_midstream_failure(tmp_path):
     assert calls[-1][0] < len(payload), "no completion report after failure"
     leftovers = [p.name for p in tmp_path.iterdir()]
     assert leftovers == [], "failed downloads must not leave partial files"
+
+
+def test_stage_and_swap_never_raises_on_extract_error(tmp_path, monkeypatch):
+    """Unexpected filesystem errors converge to SwapResult instead of raising."""
+    app_dir = tmp_path / "app"
+    _fake_install(app_dir)
+    exe_before = (app_dir / "Assassin.exe").read_bytes()
+    new_zip = tmp_path / "update.zip"
+    _make_zip(new_zip)
+
+    def boom(*_a, **_kw):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(updater, "_extract_members", boom)
+    result = updater.stage_and_swap(app_dir, new_zip)
+
+    assert not result.ok
+    assert "disk full" in (result.error or "")
+    assert (app_dir / "Assassin.exe").read_bytes() == exe_before
+    assert not (app_dir / "Assassin.exe.bak").exists()

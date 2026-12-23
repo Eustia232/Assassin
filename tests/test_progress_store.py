@@ -92,3 +92,12 @@ def test_add_bookmark_to_unseen_book_creates_entry(tmp_path: Path):
 
     assert bookmark_id
     assert len(store.get_bookmarks(p)) == 1
+
+
+def test_save_progress_stamps_updated_at(tmp_path: Path):
+    p = tmp_path / "book.txt"
+    p.write_text("内容", encoding="utf-8")
+    store = ProgressStore(path=tmp_path / "progress.json")
+    store.save_progress(p, 1, 0.25, now=1234.5)
+    reloaded = ProgressStore(path=tmp_path / "progress.json")
+    assert reloaded.get_progress(p)["updated_at"] == 1234.5

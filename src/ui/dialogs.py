@@ -487,6 +487,12 @@ class SettingsDialog(QDialog):
         self.update_now_btn.setEnabled(False)  # enabled only when available
         self.update_now_btn.clicked.connect(svc.start_update)
         btn_row.addWidget(self.update_now_btn)
+        # Swap done: one click relaunches the new exe (auto mode does this
+        # by itself via restart_requested).
+        self.restart_now_btn = QPushButton("立即重启生效")
+        self.restart_now_btn.setEnabled(False)  # enabled only when ready
+        self.restart_now_btn.clicked.connect(svc.request_restart)
+        btn_row.addWidget(self.restart_now_btn)
         btn_row.addStretch()
         layout.addLayout(btn_row)
 
@@ -522,6 +528,7 @@ class SettingsDialog(QDialog):
     def _on_update_state_changed(self, state: str, text: str) -> None:
         self.update_result_label.setText(text)
         self.update_now_btn.setEnabled(state == "available")
+        self.restart_now_btn.setEnabled(state == "ready")
         # 进度条只在下载阶段显示
         if state == "downloading":
             self.update_progress_bar.show()

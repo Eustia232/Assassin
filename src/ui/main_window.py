@@ -1,9 +1,10 @@
 """MainWindow orchestration and the application entry point."""
 
+import sys
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QProcess, Qt, QTimer
 from PySide6.QtGui import (
     QColor,
     QCursor,
@@ -34,7 +35,7 @@ from ..library import LibraryStore, build_book_rows
 from ..presets import PresetStore, clamp_to_screen
 from ..progress import ProgressStore
 from ..reader import ReaderCore, render_chapter_html
-from ..reading_state import ReadingState
+from ..reading_state import ReadingState, pick_restore_position
 from ..regex_rules import DEFAULT_CHAPTER_REGEX, list_rule_files, load_rule_pattern
 from ..settings_controller import SettingsController
 from ..settings_store import SettingsStore
@@ -191,6 +192,11 @@ class MainWindow(QMainWindow):
         self.reader_view.widget.verticalScrollBar().valueChanged.connect(
             self._update_title_bar
         )
+        # Debounced position save while scrolling (an unclean exit must not
+        # lose a whole session of reading position).
+        self.reader_view.widget.verticalScrollBar().valueChanged.connect(
+            self._schedule_reading_save
+        )
 
         # Keyboard shortcuts (Ctrl+O for Import, Ctrl+P for Settings)
         self._shortcut_import = QShortcut(QKeySequence("Ctrl+O"), self)
@@ -277,6 +283,7 @@ class MainWindow(QMainWindow):
         # WITHOUT a tray icon: the settings dialog is the sole update
         # surface, and no windows/balloons ever appear.
         self.update_service = UpdateService(app_dir, self.settings_store)
+        self.update_service.restart_requested.connect(self._restart_for_update)
 
         # Auto-hide using QTimer (thread-safe for Qt)
         self._auto_hide_timer = QTimer(self)
@@ -304,12 +311,33 @@ class MainWindow(QMainWindow):
         self._auto_save_timer.timeout.connect(self._save_reading_state)
         self._auto_save_timer.start()
 
+        # Scroll-position debounce timer (see valueChanged wiring above).
+        self._reading_save_timer = QTimer(self)
+        self._reading_save_timer.setSingleShot(True)
+        self._reading_save_timer.setInterval(800)
+        self._reading_save_timer.timeout.connect(self._save_reading_state)
+
+        # Layout-aware scroll restore: a single 100ms shot can run before the
+        # document has been laid out (maximum() still 0) and silently drop
+        # the restored position on large chapters.
+        self._pending_scroll_restore: Optional[Dict[str, Any]] = None
+        self._scroll_restore_timer = QTimer(self)
+        self._scroll_restore_timer.setSingleShot(True)
+        self._scroll_restore_timer.setInterval(50)
+        self._scroll_restore_timer.timeout.connect(
+            self._apply_pending_scroll_restore
+        )
+
+        app = QApplication.instance()
+        if app is not None:
+            app.aboutToQuit.connect(self._save_reading_state)
+
         # Persist geometry shortly after a move/resize so the last position is
         # already on disk even if the process ends without closeEvent.
         self._geometry_save_timer = QTimer(self)
         self._geometry_save_timer.setSingleShot(True)
         self._geometry_save_timer.setInterval(400)
-        self._geometry_save_timer.timeout.connect(self._save_window_geometry)
+        self._geometry_save_timer.timeout.connect(self._save_reading_state)
 
         # Always-on-top must be applied before restoring geometry: changing
         # the flag can recreate the native window and reset its geometry on
@@ -427,6 +455,7 @@ class MainWindow(QMainWindow):
     def open_text_file(
         self, path: Path, jump: Optional[Tuple[int, float]] = None
     ) -> None:
+        self._cancel_scroll_restore()
         # Switching books: persist the progress of the book we are leaving
         if self._current_file and self._current_file != path:
             self.progress_store.save_progress(
@@ -473,7 +502,7 @@ class MainWindow(QMainWindow):
         self._refresh_search_after_chapter_change()
         # Scroll to the jumped/restored ratio once the content is rendered
         if target_ratio is not None:
-            QTimer.singleShot(100, lambda: self._set_scroll_ratio(target_ratio))
+            self._request_scroll_restore(ratio=target_ratio)
 
     def _update_title_bar(self) -> None:
         """Update title bar: bold book name + muted chapter/scroll status."""
@@ -516,6 +545,7 @@ class MainWindow(QMainWindow):
     def go_next_chapter(self) -> bool:
         """Navigate to next chapter. Returns True when the chapter changed."""
         if self.reader_core.next_chapter():
+            self._cancel_scroll_restore()
             self._reload_chapter_view()
             # Scroll to top of new chapter
             self.reader_view.widget.verticalScrollBar().setValue(0)
@@ -529,6 +559,7 @@ class MainWindow(QMainWindow):
     def go_prev_chapter(self) -> None:
         """Navigate to previous chapter."""
         if self.reader_core.prev_chapter():
+            self._cancel_scroll_restore()
             self._reload_chapter_view()
             # Scroll to top of new chapter
             self.reader_view.widget.verticalScrollBar().setValue(0)
@@ -753,6 +784,7 @@ class MainWindow(QMainWindow):
             match.chapter_index
         ):
             return
+        self._cancel_scroll_restore()
         active = self._render_match_chapter()
         self.reader_view.widget.scrollToAnchor(f"hl_{active}")
         self.search_bar.set_count(self._match_pos + 1, total)
@@ -787,6 +819,7 @@ class MainWindow(QMainWindow):
         scroll_pos = self.reader_view.widget.verticalScrollBar().value()
         self.search_bar.hide()
         self._search_bar_active = False
+        self._cancel_scroll_restore()
         self._reload_chapter_view()
         self.reader_view.widget.verticalScrollBar().setValue(scroll_pos)
         self.reader_view.widget.setFocus()
@@ -811,23 +844,18 @@ class MainWindow(QMainWindow):
         last_file = self.reading_state.get_last_file()
         if last_file:
             try:
-                # open_text_file 内部的 per-book 进度恢复与这里的 px 恢复并存，
-                # reading_state px 恢复的 QSingleShot 后排程后到为准（见 commit 40a20ce）。
-                self.open_text_file(last_file)
-
-                # Restore chapter index
-                chapter_idx = state.get("chapter_index", 0)
-                if chapter_idx > 0 and self.reader_core.set_chapter_index(chapter_idx):
-                    # Reload the correct chapter content
-                    self._reload_chapter_view()
-
-                # Restore scroll position after content is loaded
-                # Use QTimer to delay until content is rendered
-                scroll_pos = state.get("scroll_position", 0)
-                if scroll_pos > 0:
-                    QTimer.singleShot(
-                        100, lambda: self._set_scroll_position(scroll_pos)
-                    )
+                progress = self.progress_store.get_progress(last_file)
+                position = pick_restore_position(state, progress)
+                chapter = int(position["chapter_index"] or 0)
+                ratio = position["scroll_ratio"]
+                if ratio is not None:
+                    self.open_text_file(last_file, jump=(chapter, float(ratio)))
+                else:
+                    self.open_text_file(last_file, jump=(chapter, 0.0))
+                    px = int(position["scroll_position"] or 0)
+                    if px > 0:
+                        # Legacy reading_state without ratio: restore pixels.
+                        self._request_scroll_restore(px=px)
             except Exception:
                 pass  # File might be corrupted or inaccessible
 
@@ -903,6 +931,7 @@ class MainWindow(QMainWindow):
                     if selected != "默认.txt":
                         selected = "默认.txt"
                 if self._current_file:
+                    self._cancel_scroll_restore()
                     self.reader_core.load_txt(self._current_file, chapter_pattern=pattern)
                     self._lowered_cache = build_lowered_cache(self.reader_core.chapters)
                     self._reload_chapter_view()
@@ -925,6 +954,79 @@ class MainWindow(QMainWindow):
         scrollbar = self.reader_view.widget.verticalScrollBar()
         scrollbar.setValue(round(ratio * scrollbar.maximum()))
 
+    # ---- Layout-aware scroll restore -------------------------------------
+
+    def _request_scroll_restore(
+        self, ratio: Optional[float] = None, px: Optional[int] = None
+    ) -> None:
+        """Schedule restoring the scroll position once the layout is ready.
+
+        The QTextBrowser lays out a freshly set document lazily. A single
+        fixed-delay shot can run while ``maximum()`` is still 0 (or only
+        partially computed) and silently clamp the restored position. Poll
+        until the range exists and stops growing, then apply it.
+        """
+        if ratio is None and px is None:
+            return
+        self._pending_scroll_restore = {
+            "file": self._current_file,
+            "chapter": (
+                self.reader_core.current_index if self.reader_core.chapters else 0
+            ),
+            "ratio": None if ratio is None else max(0.0, min(1.0, float(ratio))),
+            "px": None if px is None else int(px),
+            "tries": 0,
+            "last_max": -1,
+            "applied": False,
+        }
+        self._scroll_restore_timer.start()
+
+    def _cancel_scroll_restore(self) -> None:
+        self._pending_scroll_restore = None
+        timer = getattr(self, "_scroll_restore_timer", None)
+        if timer is not None:
+            timer.stop()
+
+    def _apply_pending_scroll_restore(self) -> None:
+        pending = getattr(self, "_pending_scroll_restore", None)
+        if pending is None:
+            return
+        current_chapter = (
+            self.reader_core.current_index if self.reader_core.chapters else 0
+        )
+        if (
+            self._current_file != pending["file"]
+            or current_chapter != pending["chapter"]
+        ):
+            self._pending_scroll_restore = None
+            return
+        pending["tries"] += 1
+        if pending["tries"] > 60:  # ~3 s of retries, then give up quietly
+            self._pending_scroll_restore = None
+            return
+        bar = self.reader_view.widget.verticalScrollBar()
+        maximum = bar.maximum()
+        if maximum > 0 and maximum == pending["last_max"] and pending["applied"]:
+            self._pending_scroll_restore = None
+            return
+        if maximum <= 0:
+            self._scroll_restore_timer.start()
+            return
+        if pending["ratio"] is not None:
+            target = round(pending["ratio"] * maximum)
+        else:
+            target = min(int(pending["px"]), maximum)
+        bar.setValue(target)
+        pending["applied"] = True
+        pending["last_max"] = maximum
+        self._scroll_restore_timer.start()
+
+    def _schedule_reading_save(self) -> None:
+        """Debounce-persist the reading position while scrolling."""
+        if not self._geometry_save_enabled:
+            return
+        self._reading_save_timer.start()
+
     def _current_scroll_ratio(self) -> float:
         """Current scroll position as a 0..1 ratio (0.0 when there is nothing to scroll)."""
         scrollbar = self.reader_view.widget.verticalScrollBar()
@@ -941,6 +1043,7 @@ class MainWindow(QMainWindow):
             file_path=self._current_file,
             chapter_index=chapter_idx,
             scroll_position=scroll_pos,
+            scroll_ratio=self._current_scroll_ratio(),
             window_geometry=self._current_window_geometry(),
         )
         # Per-book progress persistence (skipped when no book is open)
@@ -964,19 +1067,6 @@ class MainWindow(QMainWindow):
             "height": geo.height(),
         }
 
-    def _save_window_geometry(self) -> None:
-        """Persist the current reading state and geometry after a move/resize."""
-        if not self._geometry_save_enabled:
-            return
-        self.reading_state.save_state(
-            file_path=self._current_file,
-            chapter_index=(
-                self.reader_core.current_index if self.reader_core.chapters else 0
-            ),
-            scroll_position=self.reader_view.widget.verticalScrollBar().value(),
-            window_geometry=self._current_window_geometry(),
-        )
-
     def _schedule_geometry_save(self) -> None:
         if self._geometry_save_enabled:
             self._geometry_save_timer.start()
@@ -992,6 +1082,8 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event):
         """Save reading state when window is closed."""
         self._geometry_save_timer.stop()
+        self._reading_save_timer.stop()
+        self._scroll_restore_timer.stop()
         self._flush_stats()
         self._save_reading_state()
         super().closeEvent(event)
@@ -1050,6 +1142,7 @@ class MainWindow(QMainWindow):
             idx = dlg.get_selected_index()
             if 0 <= idx < len(chapters) and idx != current_index:
                 if self.reader_core.set_chapter_index(idx):
+                    self._cancel_scroll_restore()
                     self._reload_chapter_view()
                     self.reader_view.widget.verticalScrollBar().setValue(0)
                     self._save_reading_state()
@@ -1121,9 +1214,10 @@ class MainWindow(QMainWindow):
         count = self.reader_core.get_chapter_count()
         chapter = max(0, min(chapter_index, count - 1))
         if self.reader_core.set_chapter_index(chapter):
+            self._cancel_scroll_restore()
             self._reload_chapter_view()
             self._refresh_search_after_chapter_change()
-            QTimer.singleShot(100, lambda: self._set_scroll_ratio(scroll_ratio))
+            self._request_scroll_restore(ratio=scroll_ratio)
             self._save_reading_state()
 
     def _do_hide(self) -> None:
@@ -1133,6 +1227,21 @@ class MainWindow(QMainWindow):
             self.hide()
         except Exception:
             pass
+
+    def _restart_for_update(self) -> None:
+        """Relaunch the freshly swapped exe, then quit the current (old) one."""
+        try:
+            self._geometry_save_timer.stop()
+            self._reading_save_timer.stop()
+            self._save_reading_state()
+        except Exception:
+            pass
+        started = QProcess.startDetached(sys.executable, [])
+        ok = bool(started[0]) if isinstance(started, tuple) else bool(started)
+        if ok:
+            app = QApplication.instance()
+            if app is not None:
+                app.quit()
 
     def _toggle_visibility(self) -> None:
         if self.isVisible():

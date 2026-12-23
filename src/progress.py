@@ -1,5 +1,6 @@
 from pathlib import Path
 import json
+import time
 import uuid
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
@@ -39,12 +40,17 @@ class ProgressStore:
         tmp.replace(self.path)
 
     def save_progress(
-        self, book_path: Path, chapter_index: int, scroll_ratio: float
+        self,
+        book_path: Path,
+        chapter_index: int,
+        scroll_ratio: float,
+        now: Optional[float] = None,
     ) -> None:
         key = str(Path(book_path).resolve())
-        self._data.setdefault(key, {})
-        self._data[key]["chapter_index"] = int(chapter_index)
-        self._data[key]["scroll_ratio"] = max(0.0, min(1.0, float(scroll_ratio)))
+        rec = self._data.setdefault(key, {})
+        rec["chapter_index"] = int(chapter_index)
+        rec["scroll_ratio"] = max(0.0, min(1.0, float(scroll_ratio)))
+        rec["updated_at"] = time.time() if now is None else float(now)
         try:
             self._atomic_write()
         except Exception:

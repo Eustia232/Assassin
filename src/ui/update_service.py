@@ -13,6 +13,7 @@ States (``state``) and their texts (``last_text``, also broadcast via the
 - ``latest``      当前已是最新 vX.Y.Z
 - ``available``   发现新版本 vX.Y.Z（点击更新）
 - ``downloading`` 正在下载更新…
+- ``applying``    正在校验并换装…
 - ``ready``       已就绪 vX.Y.Z，下次启动生效
 - ``failed``      更新失败：<reason>
 
@@ -44,6 +45,7 @@ VALID_MODES = ("off", "notify", "auto")
 _IDLE_TEXT = "检查更新"
 _CHECKING_TEXT = "正在检查更新…"
 _DOWNLOADING_TEXT = "正在下载更新…"
+_APPLYING_TEXT = "正在校验并换装…"
 
 
 def _default_check_fn() -> UpdateCheckResult:
@@ -55,6 +57,7 @@ class UpdateService(QObject):
 
     state_changed = Signal(str, str)  # (state, human-readable tray text)
     download_progress = Signal(int, int)  # (done bytes, total bytes; 0 = unknown)
+    restart_requested = Signal()  # swap done: relaunch the (new) exe
 
     def __init__(
         self,
@@ -93,6 +96,9 @@ class UpdateService(QObject):
         )
         if zip_path is None:
             return False, "下载失败（网络超时或磁盘不可写）"
+        # The download bar is done; make the remaining verify/swap work
+        # visible instead of leaving the dialog stuck on "正在下载更新…".
+        self._set_state("applying", _APPLYING_TEXT)
         if release.checksums_url:
             checksums = updater.download_text(release.checksums_url)
             if checksums is not None and not updater.verify_zip_sha256(
@@ -114,11 +120,16 @@ class UpdateService(QObject):
         if mode in VALID_MODES:
             self.settings_store.save({"update_mode": mode}, debounce_ms=0)
 
+    def request_restart(self) -> None:
+        """Manual "立即重启生效" trigger (frozen builds only; inert in dev)."""
+        if self.is_frozen:
+            self.restart_requested.emit()
+
     def startup_check(self) -> None:
         """Silent background check for frozen builds; no-op otherwise."""
         if not self.is_frozen or self.mode() == "off":
             return
-        if self.state in ("checking", "downloading"):
+        if self.state in ("checking", "downloading", "applying"):
             return
         last = float(self.settings_store.get().get("update_last_checked", 0.0) or 0.0)
         if self.clock() - last < CHECK_INTERVAL_S:
@@ -127,7 +138,7 @@ class UpdateService(QObject):
 
     def manual_check(self) -> None:
         """User-initiated check: ignores freeze/mode/frequency gates."""
-        if self.state in ("checking", "downloading"):
+        if self.state in ("checking", "downloading", "applying"):
             return
         self._spawn(self._check_worker, False)
 
@@ -136,7 +147,7 @@ class UpdateService(QObject):
         release = self._last_release
         if release is None or release.windows_zip is None:
             return
-        if self.state in ("checking", "downloading"):
+        if self.state in ("checking", "downloading", "applying"):
             return
         self.last_progress = (0, 0)  # a fresh download starts from zero
         self._set_state("downloading", _DOWNLOADING_TEXT)
@@ -146,7 +157,12 @@ class UpdateService(QObject):
 
     def _run_check(self, auto: bool) -> None:
         self._set_state("checking", _CHECKING_TEXT)
-        result = self.check_fn()
+        try:
+            result = self.check_fn()
+        except Exception as exc:  # noqa: BLE001 — worker threads must not die
+            result = UpdateCheckResult(
+                release=None, is_update=False, error=str(exc) or exc.__class__.__name__
+            )
         if result.release is None:
             if auto:
                 # Background failure: stay quiet, try again on a later launch.
@@ -172,9 +188,16 @@ class UpdateService(QObject):
         release = self._last_release
         if release is None or release.windows_zip is None:
             return
-        ok, error = self.apply_fn(release)
+        try:
+            ok, error = self.apply_fn(release)
+        except Exception as exc:  # noqa: BLE001 — worker threads must not die
+            ok, error = False, str(exc) or exc.__class__.__name__
         if ok:
             self._set_state("ready", f"已就绪 {release.tag_name}，下次启动生效")
+            # Silent-auto mode finishes the job: launch the new exe right
+            # after the swap so the next launch is not required.
+            if self.mode() == "auto" and self.is_frozen:
+                self.restart_requested.emit()
         else:
             self._set_state("failed", f"更新失败：{error or '未知错误'}")
 

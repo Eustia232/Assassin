@@ -143,3 +143,60 @@ class TestReadingState:
         result = state.get_state()
         assert result["chapter_index"] == 0
         assert result["scroll_position"] == 0
+
+
+def test_save_state_records_ratio_and_timestamp(tmp_path: Path) -> None:
+    state = ReadingState(path=tmp_path / "reading_state.json")
+    state.save_state(
+        file_path=None, chapter_index=2, scroll_position=100, scroll_ratio=0.25
+    )
+    result = state.get_state()
+    assert result["scroll_ratio"] == 0.25
+    assert result["saved_at"] > 0
+
+
+def test_pick_restore_position_prefers_newer_progress() -> None:
+    from src.reading_state import pick_restore_position
+
+    rs = {
+        "chapter_index": 1,
+        "scroll_position": 500,
+        "scroll_ratio": 0.1,
+        "saved_at": 100.0,
+    }
+    pg = {"chapter_index": 2, "scroll_ratio": 0.4, "updated_at": 200.0}
+    pos = pick_restore_position(rs, pg)
+    assert pos == {"chapter_index": 2, "scroll_ratio": 0.4, "scroll_position": 0}
+
+
+def test_pick_restore_position_prefers_newer_reading_state() -> None:
+    from src.reading_state import pick_restore_position
+
+    rs = {
+        "chapter_index": 3,
+        "scroll_position": 700,
+        "scroll_ratio": 0.6,
+        "saved_at": 300.0,
+    }
+    pg = {"chapter_index": 2, "scroll_ratio": 0.4, "updated_at": 200.0}
+    pos = pick_restore_position(rs, pg)
+    assert pos["chapter_index"] == 3
+    assert pos["scroll_ratio"] == 0.6
+
+
+def test_pick_restore_position_legacy_prefers_progress() -> None:
+    from src.reading_state import pick_restore_position
+
+    rs = {"chapter_index": 1, "scroll_position": 500}
+    pg = {"chapter_index": 2, "scroll_ratio": 0.4}
+    pos = pick_restore_position(rs, pg)
+    assert pos["chapter_index"] == 2
+    assert pos["scroll_ratio"] == 0.4
+
+
+def test_pick_restore_position_falls_back_to_reading_state_pixels() -> None:
+    from src.reading_state import pick_restore_position
+
+    rs = {"chapter_index": 2, "scroll_position": 900}
+    pos = pick_restore_position(rs, {})
+    assert pos == {"chapter_index": 2, "scroll_ratio": None, "scroll_position": 900}

@@ -1,5 +1,21 @@
 # Product Change Log
 
+## 2026-12-23
+
+### fix: 重开恢复上次章节与章内位置；更新换装收尾不再静默失败（v0.4.6）
+- 阅读位置（用户真机反馈“读到 13 章关闭，下次打开还是 12 章和 12 章关闭位置”）：
+  - 根因：启动恢复同时读取 `reading_state.json`（章节 + 像素）与 `progress.json`（每书章节 + 比例），`reading_state` 的旧值无条件覆盖较新的 per-book 进度；任一文件写入滞后就会整体回退到上一次会话的位置（offscreen 已复现：progress=13 章、旧 reading_state=12 章时界面回到 12 章和 12 章相位）
+  - 修复：两份记录写入 `saved_at` / `updated_at` 时间戳，启动用 `pick_restore_position` 选较新者（旧格式无时间戳时优先 per-book 进度）；统一按比例恢复，兼容旧 `reading_state` 的像素回退；章内滚动改为“布局就绪后轮询应用”（最多约 3 秒，不再用单次 100ms `singleShot` 撞上 `maximum()==0` 被钳制）；滚动时 800ms 防抖落盘 + 60s 自动保存 + `closeEvent` + `QApplication.aboutToQuit` 多路保存；换章、换书、搜索跳转、切换规则时取消挂起的滚动恢复
+  - 测试：`pick_restore_position` 新旧/旧格式/回退 4 个，进度时间戳 1 个；smoke 两轮重启往返恢复章节与位置、旧 `reading_state` 不再覆盖新进度、滚动中防抖保存 3 个
+- 更新换装加固（用户真机反馈 0.4.4 下载到 100% 后卡住，目录残留 `.bak` + `update_staging/`，重开不是新版）：
+  - `stage_and_swap` 全链路不抛异常（建目录、解压、清理旧 `.bak`、自愈改名等均收敛为 `SwapResult(False, 原因)`）；`UpdateService` worker 顶层 try/except 兜底，check/apply 异常一律落到 `failed`（后台检查静默回到 `idle`），线程不再静默死亡导致状态永远停在“正在下载更新…”
+  - 下载完成 → 新增 `applying` 中间态“正在校验并换装…”，进度条隐藏、文案可见；`applying` 期间阻止重复触发
+  - 换装就绪后：`auto`（静默自动）模式自动重启拉起新 exe；`notify`（提示一键更新）模式设置页新增“立即重启生效”按钮（仅 `ready` 可点，`UpdateService.request_restart` 触发重启信号）
+  - 测试：updater 解压异常收敛 1 个；service applying 中间态 / apply 与 check 异常收敛 / 线程不卡死 / auto 自动重启 / notify 不自动重启 / request_restart 仅 frozen 生效等 8 个；smoke 重启按钮状态门控 + 点击触发 1 个
+- 修正两处既有异步测试竞态（`manual_check` / `auto` 分发改 `pump` 等线程落地）保证门禁稳定
+- 全量 226 passed / 5 skipped，ruff 干净
+- 版本 0.4.5 → 0.4.6
+
 ## 2026-12-22
 
 ### fix: 标题栏书名处无法拖动；窗口位置偶尔不记住
