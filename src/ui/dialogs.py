@@ -30,6 +30,11 @@ from PySide6.QtWidgets import (
 )
 
 from ..app_version import APP_VERSION
+from ..models import (
+    DEFAULT_WHEEL_SCROLL_LINES,
+    WHEEL_SCROLL_LINES_MAX,
+    WHEEL_SCROLL_LINES_MIN,
+)
 from ..presets import PRESET_STYLE_KEYS, clamp_to_screen
 from ..updater import RELEASES_PAGE_URL
 
@@ -185,6 +190,23 @@ class SettingsDialog(QDialog):
         )
         self.line_height_spin.valueChanged.connect(self._on_line_height_changed)
         form.addRow("行距:", self.line_height_spin)
+
+        # Mouse wheel scroll distance (lines per notch, converted to pixels)
+        self.wheel_lines_spin = QSpinBox()
+        self.wheel_lines_spin.setRange(
+            WHEEL_SCROLL_LINES_MIN, WHEEL_SCROLL_LINES_MAX
+        )
+        self.wheel_lines_spin.setValue(
+            int(
+                self._current_settings.get(
+                    "wheel_scroll_lines", DEFAULT_WHEEL_SCROLL_LINES
+                )
+            )
+        )
+        self.wheel_lines_spin.valueChanged.connect(
+            self._on_wheel_lines_changed
+        )
+        form.addRow("每次滚轮行数:", self.wheel_lines_spin)
 
         # Text color
         self.text_color_btn = QPushButton()
@@ -346,6 +368,10 @@ class SettingsDialog(QDialog):
         self.settings_controller.update_setting("line_height", value, persist=False)
         self._update_preview()
 
+    def _on_wheel_lines_changed(self, value):
+        # Applied on OK (like the rest of the dialog's non-preview settings).
+        self._current_settings["wheel_scroll_lines"] = int(value)
+
     def _pick_bg_color(self):
         color = QColorDialog.getColor(QColor(self._bg_color), self)
         if color.isValid():
@@ -376,6 +402,13 @@ class SettingsDialog(QDialog):
         self.size_spin.setValue(int(self._current_settings.get("font_size", 18)))
         self.line_height_spin.setValue(
             float(self._current_settings.get("line_height", 1.3))
+        )
+        self.wheel_lines_spin.setValue(
+            int(
+                self._current_settings.get(
+                    "wheel_scroll_lines", DEFAULT_WHEEL_SCROLL_LINES
+                )
+            )
         )
         self._text_color = self._current_settings.get("text_color", "#111111")
         self._update_color_button(self.text_color_btn, self._text_color)

@@ -3,10 +3,13 @@ import json
 import threading
 from typing import Dict, Any
 
+from .models import DEFAULT_WHEEL_SCROLL_LINES
+
 DEFAULT_SETTINGS = {
     "font_family": "Noto Sans",
     "font_size": 18,
     "line_height": 1.3,
+    "wheel_scroll_lines": DEFAULT_WHEEL_SCROLL_LINES,
     "text_color": "#111111",
     "bg_color": "#FFFFFF",
     "auto_hide_enabled": False,  # Disabled by default

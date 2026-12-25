@@ -39,6 +39,7 @@ from ..reading_state import ReadingState, pick_restore_position
 from ..regex_rules import DEFAULT_CHAPTER_REGEX, list_rule_files, load_rule_pattern
 from ..settings_controller import SettingsController
 from ..settings_store import SettingsStore
+from ..single_instance import SingleInstance
 from ..stats import StatsStore
 from ..text_search import (
     SCOPE_BOOK,
@@ -62,9 +63,15 @@ from .widgets import QtReaderView, SearchBar, TitleBar, TransparentFrame
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, settings_path: Optional[Path] = None):
+    def __init__(
+        self,
+        settings_path: Optional[Path] = None,
+        single_instance: Optional[Any] = None,
+    ):
         super().__init__()
         self._geometry_save_enabled = False
+        self._restarting_for_update = False
+        self._single_instance = single_instance
         self.setWindowTitle("Reader")
         self.resize(900, 600)
         self.setMinimumSize(200, 100)
@@ -1037,6 +1044,8 @@ class MainWindow(QMainWindow):
 
     def _save_reading_state(self) -> None:
         """Save current reading state."""
+        if self._restarting_for_update:
+            return
         scroll_pos = self.reader_view.widget.verticalScrollBar().value()
         chapter_idx = self.reader_core.current_index if self.reader_core.chapters else 0
         self.reading_state.save_state(
@@ -1230,18 +1239,49 @@ class MainWindow(QMainWindow):
 
     def _restart_for_update(self) -> None:
         """Relaunch the freshly swapped exe, then quit the current (old) one."""
+        if self._restarting_for_update:
+            return
         try:
             self._geometry_save_timer.stop()
             self._reading_save_timer.stop()
             self._save_reading_state()
         except Exception:
             pass
-        started = QProcess.startDetached(sys.executable, [])
+        # The old process must not save again after the new one starts.
+        self._restarting_for_update = True
+        guard = self._single_instance
+        if guard is not None:
+            try:
+                guard.release()
+            except Exception:
+                pass
+        try:
+            started = QProcess.startDetached(sys.executable, [])
+        except Exception:
+            started = (False, 0)
         ok = bool(started[0]) if isinstance(started, tuple) else bool(started)
         if ok:
             app = QApplication.instance()
             if app is not None:
                 app.quit()
+            return
+        # Spawn failed: stay runnable and reclaim the single-instance slot.
+        self._restarting_for_update = False
+        if guard is not None:
+            try:
+                guard.try_acquire()
+            except Exception:
+                pass
+
+    def activate_from_secondary(self) -> None:
+        """Show and foreground the existing window after a second launch."""
+        self._auto_hide_timer.stop()
+        if self.isMinimized():
+            self.showNormal()
+        else:
+            self.show()
+        self.raise_()
+        self.activateWindow()
 
     def _toggle_visibility(self) -> None:
         if self.isVisible():
@@ -1294,6 +1334,21 @@ class MainWindow(QMainWindow):
 
 def run_app():
     app = QApplication.instance() or QApplication([])
-    mw = MainWindow()
-    mw.show()
-    return app.exec()
+    instance = SingleInstance(get_app_dir())
+    if not instance.try_acquire():
+        if not instance.notify_existing():
+            QMessageBox.warning(
+                None,
+                "Assassin",
+                "已有一个 Assassin 正在运行，但无法唤醒它的窗口。\n"
+                "请在任务管理器中结束旧的 Assassin 进程后重试。",
+            )
+        return 0
+    try:
+        mw = MainWindow(single_instance=instance)
+        instance.activation_requested.connect(mw.activate_from_secondary)
+        app.aboutToQuit.connect(instance.release)
+        mw.show()
+        return app.exec()
+    finally:
+        instance.release()

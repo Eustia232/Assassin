@@ -824,3 +824,124 @@ def test_settings_restart_button_enabled_only_when_ready(smoke_window):
     app.processEvents()
     assert seen == [1], "clicking restart must ask the service to relaunch"
     dlg.close()
+
+
+# ---- single-instance activation and update-restart handoff ----
+
+
+def test_secondary_launch_activates_hidden_window(smoke_window):
+    mw, app, book = smoke_window
+    mw.hide()
+    app.processEvents()
+    assert not mw.isVisible()
+
+    mw.activate_from_secondary()
+    app.processEvents()
+    assert mw.isVisible()
+
+
+def test_update_restart_releases_instance_lock_before_spawn(
+    smoke_window, monkeypatch
+):
+    import src.ui.main_window as mw_mod
+
+    mw, app, book = smoke_window
+    events = []
+    state_saves = []
+
+    class FakeGuard:
+        def release(self):
+            events.append("release")
+
+        def try_acquire(self):
+            events.append("reacquire")
+            return True
+
+    class FakeQProcess:
+        @staticmethod
+        def startDetached(*args, **kwargs):
+            events.append("spawn")
+            return (True, 0)
+
+    class FakeApp:
+        def quit(self):
+            events.append("quit")
+
+    class FakeQApplication:
+        @staticmethod
+        def instance():
+            return FakeApp()
+
+    mw._single_instance = FakeGuard()
+    monkeypatch.setattr(
+        mw.reading_state,
+        "save_state",
+        lambda *args, **kwargs: state_saves.append(1),
+    )
+    monkeypatch.setattr(
+        mw.progress_store,
+        "save_progress",
+        lambda *args, **kwargs: None,
+    )
+    monkeypatch.setattr(mw_mod, "QProcess", FakeQProcess)
+    monkeypatch.setattr(mw_mod, "QApplication", FakeQApplication)
+
+    try:
+        mw._restart_for_update()
+        assert events == ["release", "spawn", "quit"]
+        assert mw._restarting_for_update is True
+        # The old process already saved once; its quit-time save must be skipped
+        # so it cannot overwrite the freshly started instance's state.
+        assert len(state_saves) == 1
+        mw._save_reading_state()
+        assert len(state_saves) == 1
+    finally:
+        mw._restarting_for_update = False
+
+
+def test_update_restart_spawn_failure_reclaims_instance(smoke_window, monkeypatch):
+    import src.ui.main_window as mw_mod
+
+    mw, app, book = smoke_window
+    events = []
+
+    class FakeGuard:
+        def release(self):
+            events.append("release")
+
+        def try_acquire(self):
+            events.append("reacquire")
+            return True
+
+    class FakeQProcess:
+        @staticmethod
+        def startDetached(*args, **kwargs):
+            events.append("spawn")
+            return (False, 0)
+
+    mw._single_instance = FakeGuard()
+    monkeypatch.setattr(mw.reading_state, "save_state", lambda *a, **k: None)
+    monkeypatch.setattr(
+        mw.progress_store, "save_progress", lambda *a, **k: None
+    )
+    monkeypatch.setattr(mw_mod, "QProcess", FakeQProcess)
+
+    mw._restart_for_update()
+    assert events == ["release", "spawn", "reacquire"]
+    assert mw._restarting_for_update is False
+
+
+def test_settings_wheel_lines_applies_to_reader(smoke_window):
+    mw, app, book = smoke_window
+    from src.ui.dialogs import SettingsDialog
+
+    dlg = SettingsDialog(mw.settings_controller, mw.preset_store, mw)
+    try:
+        dlg.wheel_lines_spin.setValue(5)
+        dlg.accept()
+        app.processEvents()
+    finally:
+        dlg.close()
+
+    assert mw.settings_controller.get_settings()["wheel_scroll_lines"] == 5
+    assert mw.reader_view.widget.wheel_scroll_lines == 5

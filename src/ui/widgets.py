@@ -1,9 +1,9 @@
 """Reusable reader widgets: view, transparent frame, title bar, search bar."""
 
-from typing import Optional
+from typing import Dict, Optional
 
-from PySide6.QtCore import QPoint, QRect, Qt
-from PySide6.QtGui import QBrush, QColor, QPainter
+from PySide6.QtCore import QEvent, QPoint, QRect, Qt
+from PySide6.QtGui import QBrush, QColor, QPainter, QTextDocument
 from PySide6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
@@ -14,13 +14,108 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..models import (
+    DEFAULT_WHEEL_SCROLL_LINES,
+    WHEEL_SCROLL_LINES_MAX,
+    WHEEL_SCROLL_LINES_MIN,
+)
 from ..style import wrap_html_with_style
 from ..text_search import SCOPE_BOOK, SCOPE_CHAPTER  # noqa: F401  (re-export)
 
 
+WHEEL_NOTCH_DELTA = 120.0
+
+
+def _style_value(style, key: str, default):
+    if isinstance(style, dict):
+        return style.get(key, default)
+    return getattr(style, key, default)
+
+
+def measure_line_height(style) -> float:
+    """Measure one rendered body line's height for the current text style."""
+    document = QTextDocument()
+    document.setDocumentMargin(0)
+    document.setHtml(
+        wrap_html_with_style("<div>测试行文字 line height test</div>", style)
+    )
+    return max(1.0, float(document.size().height()))
+
+
+def wheel_scroll_pixels(
+    angle_delta_y: int, lines: int, line_height_px: float
+) -> int:
+    """Return signed scrollbar pixels for one vertical wheel delta.
+
+    A standard mouse notch is 120 angle units; positive delta is wheel-up, so
+    wheel-down returns a positive amount to add to the scrollbar value.
+    High-resolution wheel deltas are proportional.
+    """
+    if angle_delta_y == 0 or lines <= 0 or line_height_px <= 0:
+        return 0
+    try:
+        line_count = int(lines)
+    except (TypeError, ValueError):
+        line_count = DEFAULT_WHEEL_SCROLL_LINES
+    line_count = max(
+        WHEEL_SCROLL_LINES_MIN, min(WHEEL_SCROLL_LINES_MAX, line_count)
+    )
+    notches = float(angle_delta_y) / WHEEL_NOTCH_DELTA
+    return int(round(-notches * line_count * float(line_height_px)))
+
+
+class ReaderTextBrowser(QTextBrowser):
+    """Text browser whose vertical wheel scrolls a fixed number of lines."""
+
+    def __init__(self, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self._wheel_scroll_lines = DEFAULT_WHEEL_SCROLL_LINES
+        self._wheel_line_height_px = 0.0
+
+    def set_wheel_scroll_config(self, lines: int, line_height_px: float) -> None:
+        try:
+            line_count = int(lines)
+        except (TypeError, ValueError):
+            line_count = DEFAULT_WHEEL_SCROLL_LINES
+        self._wheel_scroll_lines = max(
+            WHEEL_SCROLL_LINES_MIN,
+            min(WHEEL_SCROLL_LINES_MAX, line_count),
+        )
+        try:
+            self._wheel_line_height_px = max(0.0, float(line_height_px))
+        except (TypeError, ValueError):
+            self._wheel_line_height_px = 0.0
+
+    @property
+    def wheel_scroll_lines(self) -> int:
+        return self._wheel_scroll_lines
+
+    def wheelEvent(self, event) -> None:
+        delta = event.angleDelta()
+        has_modifier = bool(
+            event.modifiers()
+            & (Qt.ControlModifier | Qt.ShiftModifier | Qt.AltModifier)
+        )
+        if (
+            not event.pixelDelta().isNull()
+            or has_modifier
+            or delta.x() != 0
+            or delta.y() == 0
+            or self._wheel_line_height_px <= 0.0
+        ):
+            super().wheelEvent(event)
+            return
+        pixels = wheel_scroll_pixels(
+            delta.y(), self._wheel_scroll_lines, self._wheel_line_height_px
+        )
+        bar = self.verticalScrollBar()
+        bar.setValue(bar.value() + pixels)
+        event.accept()
+
+
 class QtReaderView:
     def __init__(self, parent: Optional[QWidget] = None):
-        self.widget = QTextBrowser(parent)
+        self.widget = ReaderTextBrowser(parent)
         # Reading inset: Qt's rich-text engine ignores `body { padding }`,
         # so the breathing room around the text comes from the document
         # margin instead of the CSS.
@@ -37,16 +132,61 @@ class QtReaderView:
         scrollbar = self.widget.verticalScrollBar()
         scroll_pos = scrollbar.value()
 
+        lines = _style_value(
+            style, "wheel_scroll_lines", DEFAULT_WHEEL_SCROLL_LINES
+        )
+        self.widget.set_wheel_scroll_config(lines, measure_line_height(style))
+
         html = wrap_html_with_style(self._inner_html, style)
         self.widget.setHtml(html)
 
         # Restore scroll position
         scrollbar.setValue(scroll_pos)
 
+class _ResizeHandle(QWidget):
+    """Invisible border strip that starts/continues a frameless resize."""
+
+    def __init__(self, frame: "TransparentFrame", edge: str, cursor_shape):
+        super().__init__(frame)
+        self._frame = frame
+        self._edge = edge
+        self.setObjectName(f"resizeHandle_{edge}")
+        self.setCursor(cursor_shape)
+        self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAutoFillBackground(False)
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.LeftButton:
+            self._frame.begin_resize(self._edge, event.globalPosition().toPoint())
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._frame.is_resizing():
+            self._frame.update_resize(event.globalPosition().toPoint())
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if self._frame.is_resizing():
+            self._frame.end_resize()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def wheelEvent(self, event) -> None:
+        # Border strips must not block the reader's wheel scrolling.
+        self._frame.forward_wheel_event(event)
+
+
 class TransparentFrame(QWidget):
     """A widget that draws a semi-transparent background with resize support."""
 
-    EDGE_SIZE = 8  # Pixels from edge to trigger resize
+    EDGE_SIZE = 12  # Pixels from each edge that trigger resize
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -56,7 +196,70 @@ class TransparentFrame(QWidget):
         self._resize_edge: Optional[str] = None
         self._resize_start_pos: Optional[QPoint] = None
         self._resize_start_geometry: Optional[QRect] = None
+        self._edge_handles: Dict[str, _ResizeHandle] = {}
         self.setMouseTracking(True)
+        self._create_edge_handles()
+
+    def _create_edge_handles(self) -> None:
+        specs = {
+            "top": Qt.SizeVerCursor,
+            "bottom": Qt.SizeVerCursor,
+            "left": Qt.SizeHorCursor,
+            "right": Qt.SizeHorCursor,
+            "topleft": Qt.SizeFDiagCursor,
+            "topright": Qt.SizeBDiagCursor,
+            "bottomleft": Qt.SizeBDiagCursor,
+            "bottomright": Qt.SizeFDiagCursor,
+        }
+        for edge, cursor in specs.items():
+            handle = _ResizeHandle(self, edge, cursor)
+            self._edge_handles[edge] = handle
+            handle.show()
+        self._sync_edge_handles()
+
+    def _sync_edge_handles(self) -> None:
+        if not self._edge_handles:
+            return
+        width, height = self.width(), self.height()
+        if width < 2 or height < 2:
+            for handle in self._edge_handles.values():
+                handle.hide()
+            return
+        edge = max(1, min(self.EDGE_SIZE, width // 2, height // 2))
+        geometry = {
+            "top": QRect(edge, 0, width - 2 * edge, edge),
+            "bottom": QRect(edge, height - edge, width - 2 * edge, edge),
+            "left": QRect(0, edge, edge, height - 2 * edge),
+            "right": QRect(width - edge, edge, edge, height - 2 * edge),
+            "topleft": QRect(0, 0, edge, edge),
+            "topright": QRect(width - edge, 0, edge, edge),
+            "bottomleft": QRect(0, height - edge, edge, edge),
+            "bottomright": QRect(width - edge, height - edge, edge, edge),
+        }
+        for name, handle in self._edge_handles.items():
+            handle.setGeometry(geometry[name])
+            handle.show()
+
+    def _raise_edge_handles(self) -> None:
+        for handle in self._edge_handles.values():
+            handle.raise_()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._sync_edge_handles()
+        self._raise_edge_handles()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._sync_edge_handles()
+        self._raise_edge_handles()
+
+    def childEvent(self, event) -> None:
+        super().childEvent(event)
+        if event.type() == QEvent.ChildAdded:
+            child = event.child()
+            if child is not None and child not in self._edge_handles.values():
+                self._raise_edge_handles()
 
     def set_text_browser(self, browser: QTextBrowser) -> None:
         """Set the text browser to forward wheel events to."""
@@ -78,10 +281,13 @@ class TransparentFrame(QWidget):
 
     def wheelEvent(self, event) -> None:
         """Forward wheel events to the text browser for scrolling."""
-        if self._text_browser:
+        self.forward_wheel_event(event)
+
+    def forward_wheel_event(self, event) -> None:
+        if self._text_browser is not None:
             self._text_browser.wheelEvent(event)
         else:
-            super().wheelEvent(event)
+            event.ignore()
 
     def _get_edge(self, pos: QPoint) -> Optional[str]:
         """Detect which edge the mouse is near."""
@@ -101,64 +307,81 @@ class TransparentFrame(QWidget):
 
         return edge if edge else None
 
+    def begin_resize(self, edge: str, global_pos: QPoint) -> None:
+        self._resize_edge = edge
+        self._resize_start_pos = QPoint(global_pos)
+        self._resize_start_geometry = QRect(self.window().geometry())
+
+    def is_resizing(self) -> bool:
+        return bool(
+            self._resize_edge
+            and self._resize_start_pos is not None
+            and self._resize_start_geometry is not None
+        )
+
+    def update_resize(self, global_pos: QPoint) -> None:
+        if not self.is_resizing():
+            return
+        delta = global_pos - self._resize_start_pos
+        geo = QRect(self._resize_start_geometry)
+        min_w, min_h = 200, 100
+
+        if "right" in self._resize_edge:
+            geo.setWidth(
+                max(min_w, self._resize_start_geometry.width() + delta.x())
+            )
+        if "bottom" in self._resize_edge:
+            geo.setHeight(
+                max(min_h, self._resize_start_geometry.height() + delta.y())
+            )
+        if "left" in self._resize_edge:
+            new_left = self._resize_start_geometry.left() + delta.x()
+            new_width = self._resize_start_geometry.width() - delta.x()
+            if new_width >= min_w:
+                geo.setLeft(new_left)
+        if "top" in self._resize_edge:
+            new_top = self._resize_start_geometry.top() + delta.y()
+            new_height = self._resize_start_geometry.height() - delta.y()
+            if new_height >= min_h:
+                geo.setTop(new_top)
+
+        self.window().setGeometry(geo)
+
+    def end_resize(self) -> None:
+        self._resize_edge = None
+        self._resize_start_pos = None
+        self._resize_start_geometry = None
+
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.LeftButton:
             edge = self._get_edge(event.position().toPoint())
             if edge:
-                self._resize_edge = edge
-                self._resize_start_pos = event.globalPosition().toPoint()
-                self._resize_start_geometry = self.window().geometry()
+                self.begin_resize(edge, event.globalPosition().toPoint())
                 event.accept()
                 return
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event) -> None:
-        if self._resize_edge and self._resize_start_pos and self._resize_start_geometry:
-            # Resizing
-            delta = event.globalPosition().toPoint() - self._resize_start_pos
-            geo = QRect(self._resize_start_geometry)
-            min_w, min_h = 200, 100
-
-            if "right" in self._resize_edge:
-                geo.setWidth(
-                    max(min_w, self._resize_start_geometry.width() + delta.x())
-                )
-            if "bottom" in self._resize_edge:
-                geo.setHeight(
-                    max(min_h, self._resize_start_geometry.height() + delta.y())
-                )
-            if "left" in self._resize_edge:
-                new_left = self._resize_start_geometry.left() + delta.x()
-                new_width = self._resize_start_geometry.width() - delta.x()
-                if new_width >= min_w:
-                    geo.setLeft(new_left)
-            if "top" in self._resize_edge:
-                new_top = self._resize_start_geometry.top() + delta.y()
-                new_height = self._resize_start_geometry.height() - delta.y()
-                if new_height >= min_h:
-                    geo.setTop(new_top)
-
-            self.window().setGeometry(geo)
+        if self.is_resizing():
+            self.update_resize(event.globalPosition().toPoint())
             event.accept()
+            return
+        # Update cursor based on edge
+        edge = self._get_edge(event.position().toPoint())
+        if edge in ("top", "bottom"):
+            self.setCursor(Qt.SizeVerCursor)
+        elif edge in ("left", "right"):
+            self.setCursor(Qt.SizeHorCursor)
+        elif edge in ("topleft", "bottomright"):
+            self.setCursor(Qt.SizeFDiagCursor)
+        elif edge in ("topright", "bottomleft"):
+            self.setCursor(Qt.SizeBDiagCursor)
         else:
-            # Update cursor based on edge
-            edge = self._get_edge(event.position().toPoint())
-            if edge in ("top", "bottom"):
-                self.setCursor(Qt.SizeVerCursor)
-            elif edge in ("left", "right"):
-                self.setCursor(Qt.SizeHorCursor)
-            elif edge in ("topleft", "bottomright"):
-                self.setCursor(Qt.SizeFDiagCursor)
-            elif edge in ("topright", "bottomleft"):
-                self.setCursor(Qt.SizeBDiagCursor)
-            else:
-                self.setCursor(Qt.ArrowCursor)
-            super().mouseMoveEvent(event)
+            self.setCursor(Qt.ArrowCursor)
+        super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:
-        self._resize_edge = None
-        self._resize_start_pos = None
-        self._resize_start_geometry = None
+        self.end_resize()
         super().mouseReleaseEvent(event)
 
 class TitleBar(QWidget):
