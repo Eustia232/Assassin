@@ -2,6 +2,12 @@
 
 ## 2026-12-25
 
+### fix: 单实例激活握手/无响应恢复；全局热键回调回到 GUI 线程（未发版）
+- 现象：v0.4.7 偶尔“exe 打不开”，任务管理器里有残留 Assassin，结束旧进程后恢复。复现（跨进程模拟旧实例主线程卡死）：旧实例已占用单例锁并处于监听状态但主线程不处理事件时，`QLocalSocket` 连接仍会被系统接受；旧实现只以连接成功判定“已唤醒”，新进程随即退出，而旧窗口永远不会出现，单例锁又阻止新实例创建窗口。
+- 修复：激活协议改为请求 → 旧实例在 GUI 线程处理并回 `shown` ACK；新进程等待 ACK（默认 3s，期间处理 Qt 事件），超时后先重试一次抢锁（覆盖旧进程恰好已退出）。仍被占用时弹窗提供“结束旧进程并启动 / 取消”；确认后通过 `QLockFile.getLockInfo()` 核对主机/PID，向旧进程发送 `SIGTERM` 并等待接管，成功后正常创建新窗口；无法结束时提示手动在任务管理器结束。v0.4.7 旧实例未实现 ACK；升级后若旧实例已先行显示窗口，新启动可能提示确认，点“取消”保留旧窗口即可。
+- 根因加固：`Ctrl+B` 全局热键原先由 `keyboard` 库的监听线程直接调用 `_toggle_visibility`（hide/show、保存阅读状态等 Qt 窗口操作）；该库明确在独立线程执行回调，跨线程操作 Qt GUI 存在偶发卡死/崩溃风险，也是“旧进程卡住”的可能来源。新增 `_HotkeyBridge` 信号并通过 `Qt.QueuedConnection` 在 GUI 线程执行切换，`HotkeyManager` 补充回调线程约定说明。
+- 测试：新增 `tests/test_hotkey_bridge.py`，扩充 `tests/test_single_instance.py`（跨进程旧实例卡死：`notify_existing` 必须超时失败、`owner_pid` 核对、终止并接管；`run_app` 确认/取消路径）；全量 246 passed / 5 skipped，`ruff check .` 通过。
+
 ### feat: 滚轮固定行数、12px 窗口缩放热区与单实例（v0.4.7）
 - 基线：从 `v0.4.6` 切出独立发布分支，不包含 `galgame` 分支的演出模式/标注提交。
 - 滚轮固定行数：新增 `wheel_scroll_lines` 设置（默认 3，设置页「每次滚轮行数」1–20，`StyleSettings` / `settings.json` 持久化）；`ReaderTextBrowser` 用 `QTextDocument` 探针按当前字体/字号/行距实测单行像素，换算每格固定 x 行。触控板像素滚动与带修饰键的滚轮保留原行为；边缘热区上的滚轮继续转发给正文；取消设置对话框不会改动已生效的滚轮行数。

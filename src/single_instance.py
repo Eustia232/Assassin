@@ -7,17 +7,33 @@ file and a local server; later launches send an activation request and exit.
 """
 
 import hashlib
+import os
+import signal
+import sys
 import time
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import QLockFile, QObject, Signal
+from PySide6.QtCore import QCoreApplication, QLockFile, QObject, QSysInfo, Signal
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
 
 LOCK_FILENAME = ".assassin.instance.lock"
 ACTIVATE_MESSAGE = b"show\n"
+ACTIVATE_ACK = b"shown\n"
 CONNECT_TIMEOUT_MS = 150
+
+
+def _allow_set_foreground(pid: Optional[int]) -> None:
+    """Let a healthy primary take the foreground (Windows)."""
+    if sys.platform != "win32" or pid is None:
+        return
+    try:
+        import ctypes
+
+        ctypes.windll.user32.AllowSetForegroundWindow(int(pid))
+    except Exception:
+        pass
 
 
 class SingleInstance(QObject):
@@ -61,8 +77,30 @@ class SingleInstance(QObject):
         self._owned = True
         return True
 
-    def notify_existing(self, timeout_ms: int = 2000) -> bool:
-        """Ask the running primary to show its window (retries during startup)."""
+    def owner_pid(self) -> Optional[int]:
+        """PID of the running primary owning the lock, if verifiable."""
+        try:
+            info = self._lock.getLockInfo()
+        except Exception:
+            return None
+        if not info or not isinstance(info, (tuple, list)) or len(info) < 2:
+            return None
+        try:
+            pid, hostname = info[0], info[1]
+            if str(hostname) != QSysInfo.machineHostName():
+                return None
+            return int(pid)
+        except (TypeError, ValueError):
+            return None
+
+    def notify_existing(self, timeout_ms: int = 3000) -> bool:
+        """Ask the running primary to show its window and wait for its ACK.
+
+        A successful socket connect only proves the OS queued the connection.
+        If the old process's main thread is stuck it never handles the request,
+        so only the explicit ACK counts as success.
+        """
+        _allow_set_foreground(self.owner_pid())
         name = self._server_name()
         deadline = time.monotonic() + max(0, int(timeout_ms)) / 1000.0
         while True:
@@ -71,10 +109,44 @@ class SingleInstance(QObject):
             if socket.waitForConnected(CONNECT_TIMEOUT_MS):
                 socket.write(ACTIVATE_MESSAGE)
                 socket.flush()
-                socket.waitForBytesWritten(CONNECT_TIMEOUT_MS)
-                socket.disconnectFromServer()
-                return True
+                received = bytearray()
+                while time.monotonic() < deadline:
+                    if socket.bytesAvailable() > 0:
+                        received.extend(bytes(socket.readAll()))
+                        if ACTIVATE_ACK in received:
+                            socket.disconnectFromServer()
+                            return True
+                    QCoreApplication.processEvents()
+                    if (
+                        socket.state()
+                        == QLocalSocket.LocalSocketState.UnconnectedState
+                    ):
+                        break
+                    time.sleep(0.01)
+                socket.abort()
+                return False
             socket.abort()
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.05)
+
+    def terminate_owner(self) -> bool:
+        """Force-kill the verified primary (only after user confirmation)."""
+        pid = self.owner_pid()
+        if pid is None or pid == os.getpid():
+            return False
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except (OSError, ValueError):
+            return False
+        return True
+
+    def wait_until_acquired(self, timeout_ms: int = 3000) -> bool:
+        """Retry taking the slot after terminating a hung primary."""
+        deadline = time.monotonic() + max(0, int(timeout_ms)) / 1000.0
+        while True:
+            if self.try_acquire():
+                return True
             if time.monotonic() >= deadline:
                 return False
             time.sleep(0.05)
@@ -98,6 +170,9 @@ class SingleInstance(QObject):
             if socket is None:
                 continue
             socket.readAll()
-            socket.disconnectFromServer()
-            socket.deleteLater()
-        self.activation_requested.emit()
+            socket.disconnected.connect(socket.deleteLater)
+            # Emit first: the ACK must only be sent once this process's main
+            # thread has actually handled the activation request.
+            self.activation_requested.emit()
+            socket.write(ACTIVATE_ACK)
+            socket.flush()

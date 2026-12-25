@@ -8,6 +8,13 @@ except Exception:
 
 
 class HotkeyManager:
+    """Thin wrapper over the ``keyboard`` library.
+
+    The library invokes callbacks on its own listener thread. Callers whose
+    callback touches Qt widgets must marshal it to the GUI thread (see
+    ``_HotkeyBridge`` in ``src/ui/main_window.py``).
+    """
+
     def __init__(self):
         self._registered = False
         self._callback: Optional[Callable[[], None]] = None

@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from PySide6.QtCore import QProcess, Qt, QTimer
+from PySide6.QtCore import QObject, QProcess, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QCursor,
@@ -60,6 +60,12 @@ from .dialogs import (
     StatsDialog,
 )
 from .widgets import QtReaderView, SearchBar, TitleBar, TransparentFrame
+
+
+class _HotkeyBridge(QObject):
+    """Moves keyboard-listener callbacks onto the GUI thread."""
+
+    activated = Signal()
 
 
 class MainWindow(QMainWindow):
@@ -306,7 +312,13 @@ class MainWindow(QMainWindow):
 
         # Hotkey manager — 固定全局切屏热键（不可自定义）：Ctrl+B
         self.hotkey_manager = HotkeyManager()
-        self.hotkey_manager.register_hotkey("Ctrl+B", self._toggle_visibility)
+        self._hotkey_bridge = _HotkeyBridge(self)
+        self._hotkey_bridge.activated.connect(
+            self._toggle_visibility, Qt.ConnectionType.QueuedConnection
+        )
+        self.hotkey_manager.register_hotkey(
+            "Ctrl+B", self._hotkey_bridge.activated.emit
+        )
 
         # Link settings controller to view
         self.settings_controller.set_view(self.reader_view)
@@ -1332,18 +1344,45 @@ class MainWindow(QMainWindow):
 
         self._dialog_open = False
 
+
+def _confirm_replace_hung_instance(instance: SingleInstance) -> bool:
+    """Ask whether to terminate an existing instance that never ACKed."""
+    box = QMessageBox()
+    box.setIcon(QMessageBox.Icon.Warning)
+    box.setWindowTitle("Assassin")
+    box.setText("已有一个 Assassin 正在运行，但没有响应唤醒请求。")
+    box.setInformativeText(
+        "旧进程可能已经卡死。是否结束它并启动新窗口？\n"
+        "选择取消后可以稍后重试，或在任务管理器中手动结束旧进程。"
+    )
+    kill_button = box.addButton(
+        "结束旧进程并启动", QMessageBox.ButtonRole.AcceptRole
+    )
+    box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+    box.setDefaultButton(kill_button)
+    box.exec()
+    return box.clickedButton() is kill_button
+
+
 def run_app():
     app = QApplication.instance() or QApplication([])
     instance = SingleInstance(get_app_dir())
     if not instance.try_acquire():
-        if not instance.notify_existing():
-            QMessageBox.warning(
-                None,
-                "Assassin",
-                "已有一个 Assassin 正在运行，但无法唤醒它的窗口。\n"
-                "请在任务管理器中结束旧的 Assassin 进程后重试。",
-            )
-        return 0
+        if instance.notify_existing():
+            return 0
+        # The old process may have exited while the ACK timed out.
+        if not instance.try_acquire():
+            if not _confirm_replace_hung_instance(instance):
+                return 0
+            instance.terminate_owner()
+            if not instance.wait_until_acquired(3000):
+                QMessageBox.warning(
+                    None,
+                    "Assassin",
+                    "旧进程没有响应，也无法结束它。\n"
+                    "请在任务管理器中结束旧的 Assassin 进程后重试。",
+                )
+                return 0
     try:
         mw = MainWindow(single_instance=instance)
         instance.activation_requested.connect(mw.activate_from_secondary)
