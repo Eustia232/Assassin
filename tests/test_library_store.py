@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 from src.library import LibraryStore, build_book_rows
@@ -43,36 +44,76 @@ def test_add_book_without_last_opened_defaults_to_now(tmp_path: Path):
     assert meta["last_opened"]
 
 
-# ---- head-only title sniffing (no full parse of large books) ----
+# ---- default title = txt filename; explicit rename wins and survives reopen ----
 
 
-def test_add_book_title_from_head_heading(tmp_path: Path):
-    p = tmp_path / "small.txt"
-    p.write_text("第1章 开头\n正文", encoding="utf-8")
-
-    lib = LibraryStore(path=tmp_path / "library.json")
-    # Default chapter regex has no capture group, so the sniffed heading is
-    # the lazy `第.*?章` match ("第1章"), matching the old full-parse behavior.
-    assert lib.add_book(p)["title"] == "第1章"
-
-
-def test_add_book_title_sniff_reads_only_head(tmp_path: Path):
-    """A heading beyond the 64KB sniff window must not be found (nor re-parsed)."""
-    p = tmp_path / "late_heading.txt"
-    p.write_text("无标题的序章内容，没有章节标题。\n" * 20000 + "\n第1章 很靠后\n",
-                 encoding="utf-8")
+def test_add_book_title_defaults_to_filename_stem(tmp_path: Path):
+    p = tmp_path / "re0  1-37.txt"
+    p.write_text("第四卷 序章\n正文", encoding="utf-8")
 
     lib = LibraryStore(path=tmp_path / "library.json")
-    assert lib.add_book(p)["title"] == "late_heading"
+    meta = lib.add_book(p)
+
+    assert meta["title"] == "re0  1-37"
+    assert meta["title_custom"] is False
 
 
-def test_add_book_prefers_stem_over_synthetic_chunk_title(tmp_path: Path):
-    """Head with no heading used to yield 'Part 1' as the library title."""
-    p = tmp_path / "plain.txt"
-    p.write_text("就是一段没有任何标题记号的普通文本。\n" * 10, encoding="utf-8")
+def test_rename_book_persists_and_survives_reopen(tmp_path: Path):
+    p = tmp_path / "re0  1-37.txt"
+    p.write_text("正文", encoding="utf-8")
+    lib = LibraryStore(path=tmp_path / "library.json")
+    lib.add_book(p)
+
+    assert lib.rename_book(p, "Re:从零开始的异世界生活") is True
+    assert lib.rename_book(p, "   ") is False
+
+    reopened = LibraryStore(path=tmp_path / "library.json")
+    assert reopened.get_book(p)["title"] == "Re:从零开始的异世界生活"
+    assert reopened.add_book(p)["title"] == "Re:从零开始的异世界生活"
+
+
+def test_legacy_auto_title_is_replaced_by_filename_on_reopen(tmp_path: Path):
+    p = tmp_path / "re0  1-37.txt"
+    p.write_text("正文", encoding="utf-8")
+    legacy = {
+        str(p.resolve()): {
+            "title": "第四卷 序章",
+            "author": None,
+            "path": str(p.resolve()),
+            "last_opened": "2026-12-30T17:50:31",
+        }
+    }
+    (tmp_path / "library.json").write_text(
+        json.dumps(legacy, ensure_ascii=False), encoding="utf-8"
+    )
 
     lib = LibraryStore(path=tmp_path / "library.json")
-    assert lib.add_book(p)["title"] == "plain"
+    assert lib.add_book(p)["title"] == "re0  1-37"
+
+
+def test_book_rule_binding_persists(tmp_path: Path):
+    p = tmp_path / "雪国.txt"
+    p.write_text("正文", encoding="utf-8")
+    lib = LibraryStore(path=tmp_path / "library.json")
+    lib.add_book(p)
+
+    assert lib.get_book_rule(p) is None
+    assert lib.set_book_rule(p, "雪国.txt") is True
+
+    reopened = LibraryStore(path=tmp_path / "library.json")
+    assert reopened.get_book_rule(p) == "雪国.txt"
+    assert reopened.get_book(p)["chapter_rule_file"] == "雪国.txt"
+
+
+def test_library_recovers_from_zero_filled_primary(tmp_path: Path):
+    p = tmp_path / "book.txt"
+    p.write_text("正文", encoding="utf-8")
+    lib = LibraryStore(path=tmp_path / "library.json")
+    lib.add_book(p, title="保留的书名")
+    (tmp_path / "library.json").write_bytes(b"\x00" * 128)
+
+    reopened = LibraryStore(path=tmp_path / "library.json")
+    assert reopened.get_book(p)["title"] == "保留的书名"
 
 
 # ---- rows for the book-list dialog (pure, Qt-free) ----

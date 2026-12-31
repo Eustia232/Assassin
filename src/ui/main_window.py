@@ -36,7 +36,12 @@ from ..presets import PresetStore, clamp_to_screen
 from ..progress import ProgressStore
 from ..reader import ReaderCore, render_chapter_html
 from ..reading_state import ReadingState, pick_restore_position
-from ..regex_rules import DEFAULT_CHAPTER_REGEX, list_rule_files, load_rule_pattern
+from ..regex_rules import (
+    DEFAULT_CHAPTER_REGEX,
+    find_rule_for_book,
+    list_rule_files,
+    load_rule_pattern,
+)
 from ..settings_controller import SettingsController
 from ..settings_store import SettingsStore
 from ..single_instance import SingleInstance
@@ -241,10 +246,6 @@ class MainWindow(QMainWindow):
         self._shortcut_library = QShortcut(QKeySequence("Ctrl+L"), self)
         self._shortcut_library.activated.connect(self.open_book_list)
 
-        # Always-on-top toggle (Ctrl+Y)
-        self._shortcut_on_top = QShortcut(QKeySequence("Ctrl+Y"), self)
-        self._shortcut_on_top.activated.connect(self.toggle_always_on_top)
-
         # Reading statistics (Ctrl+D): 1 s beat accumulates, 30 s batch flush
         self._stats_buffer_seconds: float = 0.0
         self._stats_timer = QTimer(self)
@@ -358,12 +359,6 @@ class MainWindow(QMainWindow):
         self._geometry_save_timer.setInterval(400)
         self._geometry_save_timer.timeout.connect(self._save_reading_state)
 
-        # Always-on-top must be applied before restoring geometry: changing
-        # the flag can recreate the native window and reset its geometry on
-        # some platforms, so the saved position has to be applied afterwards.
-        if self.settings_store.get().get("window_on_top", False):
-            self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
-
         # Restore last reading state
         self._restore_reading_state()
         self._geometry_save_enabled = True
@@ -397,37 +392,6 @@ class MainWindow(QMainWindow):
             return
         bg = self.settings_store.get().get("bg_color", "#FFFFFF")
         app.setStyleSheet(build_app_qss(is_dark_color(bg)))
-
-    def _apply_always_on_top(self, on_top: bool) -> None:
-        """Apply the WindowStaysOnTopHint flag, preserving visibility+geometry.
-
-        setWindowFlag hides the widget as a side effect (probe-verified on
-        Qt 6) and re-creates the native window, resetting geometry and the
-        z-order: snapshot the visible state BEFORE the flag change, then
-        show + restore geometry + raise afterwards. Skipping the show left
-        the reader "hidden" until the next Ctrl+B on real Windows.
-        """
-        was_visible = self.isVisible()
-        geo = self.geometry()
-        self.setWindowFlag(Qt.WindowStaysOnTopHint, on_top)
-        if was_visible:
-            self.show()
-            self.setGeometry(geo)
-            self.raise_()
-
-    def toggle_always_on_top(self) -> None:
-        """Ctrl+Y: toggle always-on-top and persist the preference.
-
-        Reads the controller's in-memory settings, not the store: the store
-        only receives update_setting writes after the 200 ms debounce, so a
-        quick double-press must see the controller's immediate value or the
-        second press would compute the same on_top=True again.
-        """
-        on_top = not bool(
-            self.settings_controller.get_settings().get("window_on_top", False)
-        )
-        self._apply_always_on_top(on_top)
-        self.settings_controller.update_setting("window_on_top", on_top)
 
     def apply_geometry(self, x: int, y: int, w: int, h: int) -> None:
         """Apply window geometry, clamped to the available screen area."""
@@ -486,7 +450,7 @@ class MainWindow(QMainWindow):
         # 与当前视图不变，不让异常抛进 Qt 槽（容错方式同 _restore_reading_state）。
         try:
             self.reader_core.load_txt(
-                path, chapter_pattern=self._get_chapter_pattern()
+                path, chapter_pattern=self._get_chapter_pattern(path)
             )
         except Exception:
             QMessageBox.warning(self, "无法打开该书", f"无法打开文件：\n{path}")
@@ -899,10 +863,24 @@ class MainWindow(QMainWindow):
         app_dir = get_data_dir()
         return app_dir / "assets" / "regex"
 
-    def _get_chapter_pattern(self) -> str:
-        settings = self.settings_store.get()
-        rule_file = settings.get("chapter_rule_file")
+    def _resolve_rule_file(self, book_path: Optional[Path] = None) -> str:
+        """Pick the TOC regex for a book: binding > filename match > default."""
         regex_dir = self._get_regex_dir()
+        if book_path is not None:
+            bound = self.library_store.get_book_rule(book_path)
+            if bound and (regex_dir / bound).is_file():
+                return bound
+            auto = find_rule_for_book(book_path, regex_dir)
+            if auto:
+                return auto
+        fallback = self.settings_store.get().get("chapter_rule_file")
+        if isinstance(fallback, str) and fallback and (regex_dir / fallback).is_file():
+            return fallback
+        return "默认.txt"
+
+    def _get_chapter_pattern(self, book_path: Optional[Path] = None) -> str:
+        regex_dir = self._get_regex_dir()
+        rule_file = self._resolve_rule_file(book_path)
         pattern, _error = load_rule_pattern(regex_dir, rule_file)
         return pattern
 
@@ -918,7 +896,7 @@ class MainWindow(QMainWindow):
             return
 
         rule_names = [p.name for p in rules]
-        current_rule = self.settings_store.get().get("chapter_rule_file")
+        current_rule = self._resolve_rule_file(self._current_file)
         try:
             current_index = rule_names.index(current_rule)
         except ValueError:
@@ -932,15 +910,9 @@ class MainWindow(QMainWindow):
             idx = dlg.get_selected_index()
             if 0 <= idx < len(rule_names):
                 selected = rule_names[idx]
-                self.settings_controller.update_setting(
-                    "chapter_rule_file", selected, persist=True
-                )
                 regex_dir = self._get_regex_dir()
                 pattern, error = load_rule_pattern(regex_dir, selected)
                 if error is not None:
-                    self.settings_controller.update_setting(
-                        "chapter_rule_file", "默认.txt", persist=True
-                    )
                     QMessageBox.warning(
                         self,
                         "章节规则",
@@ -949,6 +921,12 @@ class MainWindow(QMainWindow):
                     pattern = DEFAULT_CHAPTER_REGEX
                     if selected != "默认.txt":
                         selected = "默认.txt"
+                if self._current_file is not None:
+                    self.library_store.set_book_rule(self._current_file, selected)
+                else:
+                    self.settings_controller.update_setting(
+                        "chapter_rule_file", selected, persist=True
+                    )
                 if self._current_file:
                     self._cancel_scroll_restore()
                     self.reader_core.load_txt(self._current_file, chapter_pattern=pattern)
@@ -1140,6 +1118,8 @@ class MainWindow(QMainWindow):
         # Removals take effect immediately, even when the dialog is cancelled
         for path_str in dlg.removed:
             self.library_store.remove_book(Path(path_str))
+        for path_str, new_title in dlg.renamed:
+            self.library_store.rename_book(Path(path_str), new_title)
 
         if accepted:
             selected = dlg.get_selected_path()
@@ -1211,6 +1191,10 @@ class MainWindow(QMainWindow):
         # Deletions take effect immediately, even when the dialog is cancelled
         for book_path, bookmark_id in dlg.removed:
             self.progress_store.remove_bookmark(Path(book_path), bookmark_id)
+        for book_path, bookmark_id, new_name in dlg.renamed:
+            self.progress_store.rename_bookmark(
+                Path(book_path), bookmark_id, new_name
+            )
 
         if accepted:
             selected = dlg.get_selected()

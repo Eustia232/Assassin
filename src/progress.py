@@ -1,11 +1,11 @@
 from pathlib import Path
-import json
 import time
 import uuid
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 from .app_paths import get_app_dir
+from .json_storage import load_dict_with_backup, save_dict_with_backup
 
 
 class ProgressStore:
@@ -24,20 +24,10 @@ class ProgressStore:
         self._load()
 
     def _load(self) -> None:
-        if self.path.exists():
-            try:
-                with self.path.open("r", encoding="utf-8") as f:
-                    data = json.load(f)
-                if isinstance(data, dict):
-                    self._data = data
-            except Exception:
-                self._data = {}
+        self._data = load_dict_with_backup(self.path)
 
     def _atomic_write(self) -> None:
-        tmp = self.path.with_suffix(self.path.suffix + ".tmp")
-        with tmp.open("w", encoding="utf-8") as f:
-            json.dump(self._data, f, ensure_ascii=False, indent=2)
-        tmp.replace(self.path)
+        save_dict_with_backup(self.path, self._data)
 
     def save_progress(
         self,
@@ -96,6 +86,27 @@ class ProgressStore:
         except Exception:
             pass
         return True
+
+    def rename_bookmark(
+        self, book_path: Path, bookmark_id: str, new_name: str
+    ) -> bool:
+        """Rename an existing bookmark, persisting immediately."""
+        key = str(Path(book_path).resolve())
+        rec = self._data.get(key)
+        if not rec:
+            return False
+        name = str(new_name).strip()
+        if not name:
+            return False
+        for bookmark in rec.get("bookmarks", []):
+            if bookmark.get("id") == bookmark_id:
+                bookmark["name"] = name
+                try:
+                    self._atomic_write()
+                except Exception:
+                    return False
+                return True
+        return False
 
     def get_bookmarks(self, book_path: Path) -> List[Dict[str, Any]]:
         rec = self._data.get(str(Path(book_path).resolve()), {})

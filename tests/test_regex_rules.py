@@ -5,6 +5,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 from src.regex_rules import (
     DEFAULT_CHAPTER_REGEX,
+    find_rule_for_book,
     list_rule_files,
     load_rule_pattern,
 )
@@ -53,3 +54,18 @@ def test_load_rule_invalid_fallback(tmp_path: pathlib.Path) -> None:
 
     assert pattern == DEFAULT_CHAPTER_REGEX
     assert error is not None
+
+
+def test_find_rule_for_book_matches_filename_prefix(tmp_path: pathlib.Path) -> None:
+    regex_dir = tmp_path / "regex"
+    regex_dir.mkdir()
+    (regex_dir / "默认.txt").write_text("default", encoding="utf-8")
+    (regex_dir / "雪国.txt").write_text("snow", encoding="utf-8")
+    (regex_dir / "海边的卡夫卡.txt").write_text("kafka", encoding="utf-8")
+
+    assert find_rule_for_book(tmp_path / "雪国.txt", regex_dir) == "雪国.txt"
+    assert (
+        find_rule_for_book(tmp_path / "海边的卡夫卡[lunarora.com].txt", regex_dir)
+        == "海边的卡夫卡.txt"
+    )
+    assert find_rule_for_book(tmp_path / "未知的书.txt", regex_dir) is None

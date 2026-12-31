@@ -18,6 +18,29 @@ def list_rule_files(regex_dir: Path) -> List[Path]:
     return sorted(files, key=lambda p: p.name.lower())
 
 
+def find_rule_for_book(book_path: Path, regex_dir: Path) -> Optional[str]:
+    """Return the regex rule whose name prefixes the book's filename.
+
+    Rule files are named after books (``雪国.txt`` for ``雪国.txt`` or
+    ``海边的卡夫卡[lunarora.com].txt``). The longest matching prefix wins so
+    ``人类简史`` does not steal ``人类简史：从动物到上帝`` from a more
+    specific rule if one is added later. ``默认.txt`` is never auto-bound;
+    it stays the global fallback.
+    """
+    book_stem = Path(book_path).stem.casefold()
+    best_name: Optional[str] = None
+    best_length = 0
+    for path in list_rule_files(regex_dir):
+        if path.stem == "默认":
+            continue
+        rule_stem = path.stem.casefold()
+        if rule_stem and book_stem.startswith(rule_stem):
+            if len(rule_stem) > best_length:
+                best_length = len(rule_stem)
+                best_name = path.name
+    return best_name
+
+
 def _read_rule_file(path: Path) -> Optional[str]:
     try:
         return path.read_text(encoding="utf-8")

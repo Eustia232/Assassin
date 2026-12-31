@@ -101,3 +101,28 @@ def test_save_progress_stamps_updated_at(tmp_path: Path):
     store.save_progress(p, 1, 0.25, now=1234.5)
     reloaded = ProgressStore(path=tmp_path / "progress.json")
     assert reloaded.get_progress(p)["updated_at"] == 1234.5
+
+
+def test_rename_bookmark_persists(tmp_path: Path):
+    p = tmp_path / "book.txt"
+    p.write_text("内容", encoding="utf-8")
+    store = ProgressStore(path=tmp_path / "progress.json")
+    bookmark_id = store.add_bookmark(p, "old", 0, "第1章", 0.1)
+
+    assert store.rename_bookmark(p, bookmark_id, "  新名字  ") is True
+    assert store.rename_bookmark(p, bookmark_id, "   ") is False
+    assert store.rename_bookmark(p, "missing-id", "x") is False
+
+    reloaded = ProgressStore(path=tmp_path / "progress.json")
+    assert reloaded.get_bookmarks(p)[0]["name"] == "新名字"
+
+
+def test_progress_recovers_from_zero_filled_primary(tmp_path: Path):
+    p = tmp_path / "book.txt"
+    p.write_text("内容", encoding="utf-8")
+    store = ProgressStore(path=tmp_path / "progress.json")
+    store.add_bookmark(p, "mark", 0, "第1章", 0.2)
+    (tmp_path / "progress.json").write_bytes(b"\x00" * 1276)
+
+    reopened = ProgressStore(path=tmp_path / "progress.json")
+    assert reopened.get_bookmarks(p)[0]["name"] == "mark"

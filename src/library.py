@@ -1,54 +1,9 @@
-import re
 from datetime import datetime
 from pathlib import Path
-import json
 from typing import Any, Dict, List, Optional
 
-from .parser import split_into_chapters
-from .regex_rules import DEFAULT_CHAPTER_REGEX
 from .app_paths import get_app_dir
-
-try:
-    from charset_normalizer import from_bytes
-except ImportError:
-    from_bytes = None
-
-# Title sniffing reads only the head of the file: importing a 20 MB book must
-# not mean decoding it twice (once here, once at first open).
-SNIFF_BYTES = 64 * 1024
-
-# Synthetic titles from split_into_chapters' fallback chunking carry no
-# information ("Intro", "Part 3"); prefer the file stem over those.
-SYNTHETIC_TITLE_RE = re.compile(r"^(Intro|Part \d+)$")
-
-
-def _decode_head(raw: bytes) -> str:
-    if from_bytes is not None:
-        result = from_bytes(raw).best()
-        if result is not None:
-            return str(result)
-    for enc in ("utf-8", "gbk", "gb18030", "cp1252"):
-        try:
-            return raw.decode(enc)
-        except Exception:
-            continue
-    return raw.decode("utf-8", errors="replace")
-
-
-def _sniff_title(file_path: Path) -> Optional[str]:
-    """Best-effort first-chapter title from the file head (64KB), no full parse."""
-    try:
-        with file_path.open("rb") as f:
-            raw = f.read(SNIFF_BYTES)
-        head = _decode_head(raw)
-        chapters = split_into_chapters(head, chapter_pattern=DEFAULT_CHAPTER_REGEX)
-        if chapters:
-            title = chapters[0].title.strip()
-            if title and not SYNTHETIC_TITLE_RE.match(title):
-                return title
-    except Exception:
-        pass
-    return None
+from .json_storage import load_dict_with_backup, save_dict_with_backup
 
 
 def build_book_rows(
@@ -99,21 +54,10 @@ class LibraryStore:
         self._load()
 
     def _load(self) -> None:
-        if self.path.exists():
-            try:
-                with self.path.open("r", encoding="utf-8") as f:
-                    data = json.load(f)
-                if isinstance(data, dict):
-                    self._data = data
-            except Exception:
-                # keep empty on error
-                self._data = {}
+        self._data = load_dict_with_backup(self.path)
 
     def _atomic_write(self, data: Dict[str, Any]) -> None:
-        tmp = self.path.with_suffix(self.path.suffix + ".tmp")
-        with tmp.open("w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-        tmp.replace(self.path)
+        save_dict_with_backup(self.path, data)
 
     def add_book(
         self,
@@ -124,17 +68,25 @@ class LibraryStore:
     ) -> Dict[str, Any]:
         p = Path(file_path).resolve()
         key = str(p)
-        if title is None:
-            title = _sniff_title(p)
-        if not title:
-            title = p.stem
+        existing = self._data.get(key, {})
+        if title is not None and str(title).strip():
+            resolved_title = str(title).strip()
+            title_custom = True
+        elif existing.get("title_custom") and existing.get("title"):
+            resolved_title = str(existing["title"])
+            title_custom = True
+        else:
+            resolved_title = p.stem or key
+            title_custom = False
 
-        meta = {
-            "title": title,
-            "author": author,
+        meta = dict(existing)
+        meta.update({
+            "title": resolved_title,
+            "title_custom": title_custom,
+            "author": author if author is not None else existing.get("author"),
             "path": key,
             "last_opened": last_opened or datetime.now().isoformat(timespec="seconds"),
-        }
+        })
         self._data[key] = meta
         try:
             self._atomic_write(self._data)
@@ -148,6 +100,52 @@ class LibraryStore:
     def get_book(self, file_path: Path) -> Optional[Dict[str, Any]]:
         key = str(Path(file_path).resolve())
         return self._data.get(key)
+
+    def rename_book(self, file_path: Path, new_title: str) -> bool:
+        """Persist a custom title; reopening the book must not overwrite it."""
+        key = str(Path(file_path).resolve())
+        meta = self._data.get(key)
+        if meta is None:
+            return False
+        title = str(new_title).strip()
+        if not title:
+            return False
+        if meta.get("title") == title and meta.get("title_custom") is True:
+            return True
+        meta["title"] = title
+        meta["title_custom"] = True
+        try:
+            self._atomic_write(self._data)
+        except Exception:
+            return False
+        return True
+
+    def set_book_rule(self, file_path: Path, rule_file: str) -> bool:
+        """Bind a chapter regex rule file to one book (empty clears it)."""
+        key = str(Path(file_path).resolve())
+        meta = self._data.get(key)
+        if meta is None:
+            return False
+        rule = str(rule_file).strip()
+        if rule:
+            meta["chapter_rule_file"] = rule
+        else:
+            meta.pop("chapter_rule_file", None)
+        try:
+            self._atomic_write(self._data)
+        except Exception:
+            return False
+        return True
+
+    def get_book_rule(self, file_path: Path) -> Optional[str]:
+        key = str(Path(file_path).resolve())
+        meta = self._data.get(key)
+        if not meta:
+            return None
+        rule = meta.get("chapter_rule_file")
+        if not isinstance(rule, str) or not rule.strip():
+            return None
+        return rule
 
     def remove_book(self, file_path: Path) -> None:
         key = str(Path(file_path).resolve())

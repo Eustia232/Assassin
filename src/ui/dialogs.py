@@ -320,10 +320,10 @@ class SettingsDialog(QDialog):
             "</style></head><body>"
             "<table>"
             "<tr><td class='key'>Ctrl+O</td><td>打开文件</td></tr>"
-            "<tr><td class='key'>Ctrl+L</td><td>书库列表（双击打开，显示每本书进度）</td></tr>"
+            "<tr><td class='key'>Ctrl+L</td><td>书库列表（双击打开；显示进度，可重命名）</td></tr>"
             "<tr><td class='key'>Ctrl+P</td><td>打开设置</td></tr>"
             "<tr><td class='key'>Ctrl+I</td><td>章节列表</td></tr>"
-            "<tr><td class='key'>Ctrl+U</td><td>切换章节拆分规则</td></tr>"
+            "<tr><td class='key'>Ctrl+U</td><td>切换章节拆分规则（绑定到当前书）</td></tr>"
             "<tr><td class='key'>← / →</td><td>上一章 / 下一章</td></tr>"
             "<tr><td class='key'>Ctrl+F</td><td>搜索（范围：当前章节 / 全书；输入即搜）</td></tr>"
             "<tr><td class='key'>回车</td><td>向下翻页 80%（只向下；章末停在原地）</td></tr>"
@@ -332,9 +332,8 @@ class SettingsDialog(QDialog):
             "<tr><td class='key'>S</td><td>自动滚动开关（章末自动跳下一章）</td></tr>"
             "<tr><td class='key'>+ / -</td><td>自动滚动加速 / 减速</td></tr>"
             "<tr><td class='key'>Ctrl+T</td><td>添加书签</td></tr>"
-            "<tr><td class='key'>Ctrl+Shift+T</td><td>书签列表（双击跳转，跨书自动切书）</td></tr>"
+            "<tr><td class='key'>Ctrl+Shift+T</td><td>书签列表（双击跳转，跨书自动切书，可重命名）</td></tr>"
             "<tr><td class='key'>Ctrl+B</td><td>显示 / 隐藏窗口（全局热键，固定不可自定义）</td></tr>"
-            "<tr><td class='key'>Ctrl+Y</td><td>窗口置顶开关（记住偏好）</td></tr>"
             "<tr><td class='key'>Ctrl+D</td><td>阅读统计（今天 / 最近 7 天 / 总计 + 书目排行）</td></tr>"
             "</table>"
             "<p>自动隐藏：开启后鼠标离开窗口即隐藏（常规页可设置）。</p>"
@@ -646,7 +645,8 @@ class BookmarkListDialog(QDialog):
     ProgressStore.list_all_bookmarks(). Rows whose book file no longer
     exists are disabled (greyed out, tooltip "文件不存在"). Deletions are
     recorded in `removed` as (path_str, bookmark_id) pairs for the caller
-    to persist via ProgressStore.remove_bookmark().
+    to persist via ProgressStore.remove_bookmark(). Renames are recorded in
+    `renamed` as (path_str, bookmark_id, new_name) triples.
     """
 
     def __init__(self, bookmarks: List[Tuple[str, Dict[str, Any]]], parent=None):
@@ -655,6 +655,7 @@ class BookmarkListDialog(QDialog):
         self.resize(460, 420)
         self._entries: List[Tuple[str, Dict[str, Any]]] = list(bookmarks)
         self.removed: List[Tuple[str, str]] = []
+        self.renamed: List[Tuple[str, str, str]] = []
 
         layout = QVBoxLayout(self)
 
@@ -669,9 +670,14 @@ class BookmarkListDialog(QDialog):
         self._shortcut_enter = QShortcut(QKeySequence(Qt.Key_Return), self)
         self._shortcut_enter.activated.connect(self.accept)
 
+        actions = QHBoxLayout()
+        self.rename_btn = QPushButton("重命名")
+        self.rename_btn.clicked.connect(self._rename_selected)
         self.delete_btn = QPushButton("删除")
         self.delete_btn.clicked.connect(self._delete_selected)
-        layout.addWidget(self.delete_btn)
+        actions.addWidget(self.rename_btn)
+        actions.addWidget(self.delete_btn)
+        layout.addLayout(actions)
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
@@ -682,18 +688,43 @@ class BookmarkListDialog(QDialog):
         layout.addWidget(buttons)
 
     @staticmethod
-    def _make_item(book_path: str, bookmark: Dict[str, Any]) -> QListWidgetItem:
-        """Build one list row; disable it when the book file is gone."""
+    def _format_text(book_path: str, bookmark: Dict[str, Any]) -> str:
         name = str(bookmark.get("name", ""))
         chapter_title = str(bookmark.get("chapter_title", ""))
         ratio = float(bookmark.get("scroll_ratio", 0.0))
-        item = QListWidgetItem(
-            f"{name} — {Path(book_path).stem} · {chapter_title} · {round(ratio * 100)}%"
+        return (
+            f"{name} — {Path(book_path).stem} · {chapter_title} · "
+            f"{round(ratio * 100)}%"
         )
+
+    @classmethod
+    def _make_item(cls, book_path: str, bookmark: Dict[str, Any]) -> QListWidgetItem:
+        """Build one list row; disable it when the book file is gone."""
+        item = QListWidgetItem(cls._format_text(book_path, bookmark))
         if not Path(book_path).exists():
             item.setFlags(item.flags() & ~Qt.ItemIsEnabled)
             item.setToolTip("文件不存在")
         return item
+
+    def _rename_selected(self) -> None:
+        """Rename the selected (enabled) bookmark; caller persists the change."""
+        row = self.list_widget.currentRow()
+        if row < 0 or row >= len(self._entries):
+            return
+        item = self.list_widget.item(row)
+        if item is None or not (item.flags() & Qt.ItemIsEnabled):
+            return
+        book_path, bookmark = self._entries[row]
+        current = str(bookmark.get("name", ""))
+        new_name, ok = QInputDialog.getText(
+            self, "重命名书签", "书签名称：", text=current
+        )
+        new_name = str(new_name).strip()
+        if not ok or not new_name or new_name == current:
+            return
+        bookmark["name"] = new_name
+        self.renamed.append((book_path, str(bookmark.get("id", "")), new_name))
+        item.setText(self._format_text(book_path, bookmark))
 
     def _delete_selected(self) -> None:
         """Remove the selected (enabled) entry; the caller persists the change."""
@@ -725,7 +756,8 @@ class BookListDialog(QDialog):
 
     Rows come from ``library.build_book_rows``. Entries whose file is missing
     are disabled (greyed, tooltip "文件不存在"). Removals are recorded in
-    ``removed`` as path strings; the caller persists via LibraryStore.
+    ``removed`` as path strings; renames are recorded in ``renamed`` as
+    (path_str, new_title) pairs for the caller to persist via LibraryStore.
     """
 
     def __init__(self, rows: List[Dict[str, Any]], parent=None):
@@ -734,6 +766,7 @@ class BookListDialog(QDialog):
         self.resize(460, 420)
         self._rows: List[Dict[str, Any]] = list(rows)
         self.removed: List[str] = []
+        self.renamed: List[Tuple[str, str]] = []
 
         layout = QVBoxLayout(self)
 
@@ -753,9 +786,14 @@ class BookListDialog(QDialog):
         self._shortcut_enter = QShortcut(QKeySequence(Qt.Key_Return), self)
         self._shortcut_enter.activated.connect(self.accept)
 
+        actions = QHBoxLayout()
+        self.rename_btn = QPushButton("重命名")
+        self.rename_btn.clicked.connect(self._rename_selected)
         self.remove_btn = QPushButton("从书库移除")
         self.remove_btn.clicked.connect(self._remove_selected)
-        layout.addWidget(self.remove_btn)
+        actions.addWidget(self.rename_btn)
+        actions.addWidget(self.remove_btn)
+        layout.addLayout(actions)
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
@@ -766,17 +804,41 @@ class BookListDialog(QDialog):
         layout.addWidget(buttons)
 
     @staticmethod
-    def _make_item(row: Dict[str, Any]) -> QListWidgetItem:
-        """Build one list row; disable it when the book file is gone."""
+    def _format_text(row: Dict[str, Any]) -> str:
         title = str(row.get("title", ""))
         ratio = float(row.get("scroll_ratio", 0.0))
         chapter_index = int(row.get("chapter_index", 0))
         suffix = f" · 已读 {round(ratio * 100)}%（第 {chapter_index + 1} 章）"
-        item = QListWidgetItem(f"{title}{suffix}")
+        return f"{title}{suffix}"
+
+    @classmethod
+    def _make_item(cls, row: Dict[str, Any]) -> QListWidgetItem:
+        """Build one list row; disable it when the book file is gone."""
+        item = QListWidgetItem(cls._format_text(row))
         if not bool(row.get("exists", False)):
             item.setFlags(item.flags() & ~Qt.ItemIsEnabled)
             item.setToolTip("文件不存在")
         return item
+
+    def _rename_selected(self) -> None:
+        """Rename the selected (enabled) book; caller persists the change."""
+        row = self.list_widget.currentRow()
+        if row < 0 or row >= len(self._rows):
+            return
+        item = self.list_widget.item(row)
+        if item is None or not (item.flags() & Qt.ItemIsEnabled):
+            return
+        entry = self._rows[row]
+        current = str(entry.get("title", ""))
+        new_title, ok = QInputDialog.getText(
+            self, "重命名书籍", "书名：", text=current
+        )
+        new_title = str(new_title).strip()
+        if not ok or not new_title or new_title == current:
+            return
+        entry["title"] = new_title
+        self.renamed.append((str(entry.get("path", "")), new_title))
+        item.setText(self._format_text(entry))
 
     def _remove_selected(self) -> None:
         """Forget the selected (enabled) book; the caller persists the change."""

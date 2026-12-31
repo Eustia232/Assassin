@@ -93,6 +93,125 @@ def test_open_book_registers_library_and_dialog_row(smoke_window):
     assert dlg.get_selected_path() == str(book.resolve())
 
 
+def test_open_book_uses_its_own_rule_and_bound_override(smoke_window):
+    mw, app, book = smoke_window
+    regex_dir = book.parent / "assets" / "regex"
+    regex_dir.mkdir(parents=True)
+    (regex_dir / "默认.txt").write_text("^(第.*?章|CHAPTER\\s+\\w+)", encoding="utf-8")
+    (regex_dir / "booka.txt").write_text("^A$", encoding="utf-8")
+    (regex_dir / "bookb.txt").write_text("^B$", encoding="utf-8")
+    (regex_dir / "override.txt").write_text("^C$", encoding="utf-8")
+    booka = book.parent / "booka.txt"
+    booka.write_text("A\none\nA\ntwo", encoding="utf-8")
+    bookb = book.parent / "bookb.txt"
+    bookb.write_text("B\none\nB\ntwo", encoding="utf-8")
+
+    mw.open_text_file(booka)
+    app.processEvents()
+    assert mw.reader_core.get_chapter_count() == 2
+    mw.open_text_file(bookb)
+    app.processEvents()
+    assert mw.reader_core.get_chapter_count() == 2
+
+    assert mw.library_store.set_book_rule(booka, "override.txt") is True
+    booka.write_text("C\none\nC\ntwo\nC\nthree", encoding="utf-8")
+    mw.open_text_file(booka)
+    app.processEvents()
+    assert mw.reader_core.get_chapter_count() == 3
+
+
+def test_rule_selector_binds_rule_to_current_book(monkeypatch, smoke_window):
+    mw, app, book = smoke_window
+    import src.ui.main_window as mwmod
+
+    regex_dir = book.parent / "assets" / "regex"
+    regex_dir.mkdir(parents=True)
+    (regex_dir / "默认.txt").write_text("^第.*?章", encoding="utf-8")
+    (regex_dir / "booka.txt").write_text("^A$", encoding="utf-8")
+    (regex_dir / "extra.txt").write_text("^X$", encoding="utf-8")
+    booka = book.parent / "booka.txt"
+    booka.write_text("A\none\nX\ntwo\nX\nthree", encoding="utf-8")
+
+    class FakeRuleDialog:
+        def __init__(self, rules, current_index, parent=None):
+            self.rules = list(rules)
+
+        def exec(self):
+            return 1
+
+        def get_selected_index(self):
+            return self.rules.index("extra.txt")
+
+    monkeypatch.setattr(mwmod, "RuleListDialog", FakeRuleDialog)
+    mw.open_text_file(booka)
+    app.processEvents()
+    assert mw.library_store.get_book_rule(booka) is None
+    assert mw.reader_core.get_chapter_count() == 1
+    mw.open_rule_selector()
+    app.processEvents()
+    assert mw.library_store.get_book_rule(booka) == "extra.txt"
+    assert mw.settings_store.get()["chapter_rule_file"] == "默认.txt"
+    assert mw.reader_core.get_chapter_count() == 3
+
+
+def test_book_list_applies_rename(monkeypatch, smoke_window):
+    mw, app, book = smoke_window
+    import src.ui.main_window as mwmod
+
+    mw.open_text_file(book)
+    app.processEvents()
+
+    class FakeBookListDialog:
+        def __init__(self, rows, parent=None):
+            self.removed = []
+            self.renamed = [(str(book.resolve()), "新书名")]
+
+        def exec(self):
+            return 0
+
+        def get_selected_path(self):
+            return None
+
+    monkeypatch.setattr(mwmod, "BookListDialog", FakeBookListDialog)
+    mw.open_book_list()
+    assert mw.library_store.get_book(book)["title"] == "新书名"
+
+
+def test_bookmark_list_applies_rename(monkeypatch, smoke_window):
+    mw, app, book = smoke_window
+    import src.ui.main_window as mwmod
+
+    mw.open_text_file(book)
+    app.processEvents()
+    bookmark_id = mw.progress_store.add_bookmark(book, "旧名", 0, "第1章", 0.1)
+
+    class FakeBookmarkListDialog:
+        def __init__(self, bookmarks, parent=None):
+            self.removed = []
+            self.renamed = [(str(book.resolve()), bookmark_id, "新名")]
+
+        def exec(self):
+            return 0
+
+        def get_selected(self):
+            return None
+
+    monkeypatch.setattr(mwmod, "BookmarkListDialog", FakeBookmarkListDialog)
+    mw._open_bookmark_list()
+    assert mw.progress_store.get_bookmarks(book)[0]["name"] == "新名"
+
+
+def test_ctrl_y_removed_from_shortcuts_and_help(smoke_window):
+    mw, app, book = smoke_window
+    from src.ui.dialogs import SettingsDialog
+
+    assert not hasattr(mw, "_shortcut_on_top")
+    assert not hasattr(mw, "toggle_always_on_top")
+    dlg = SettingsDialog(mw.settings_controller, mw.preset_store, mw)
+    help_text = dlg.tabs.widget(1).toPlainText()
+    assert "Ctrl+Y" not in help_text
+
+
 def test_auto_scroll_guard_toggle_and_persist(smoke_window):
     mw, app, book = smoke_window
     mw.open_text_file(book)
@@ -187,45 +306,6 @@ def test_stats_inactive_when_hidden_or_minimized(smoke_window):
     mw.show()
     app.processEvents()
     assert mw._stats_active()
-
-
-def test_always_on_top_toggle_preserves_geometry_and_persists(smoke_window):
-    mw, app, book = smoke_window
-    geo0 = (
-        mw.geometry().x(),
-        mw.geometry().y(),
-        mw.geometry().width(),
-        mw.geometry().height(),
-    )
-
-    mw.toggle_always_on_top()
-    app.processEvents()
-    assert bool(mw.windowFlags() & Qt.WindowStaysOnTopHint)
-    # setWindowFlag hides the widget as a side effect (probe-verified on
-    # Qt 6): the toggle must restore visibility, not leave the window
-    # "hidden" until the next Ctrl+B.
-    assert mw.isVisible(), "toggle must not leave the window hidden"
-    geo1 = (
-        mw.geometry().x(),
-        mw.geometry().y(),
-        mw.geometry().width(),
-        mw.geometry().height(),
-    )
-    assert geo1 == geo0
-    assert mw.settings_controller.get_settings()["window_on_top"] is True
-
-    mw.toggle_always_on_top()
-    app.processEvents()
-    assert not bool(mw.windowFlags() & Qt.WindowStaysOnTopHint)
-    assert mw.isVisible(), "toggle-off path must also stay visible"
-    assert mw.settings_controller.get_settings()["window_on_top"] is False
-    geo2 = (
-        mw.geometry().x(),
-        mw.geometry().y(),
-        mw.geometry().width(),
-        mw.geometry().height(),
-    )
-    assert geo2 == geo0
 
 
 def test_settings_dialog_constructs_and_renders_preview(smoke_window):
@@ -375,96 +455,6 @@ def test_startup_self_heal_restores_missing_exe(monkeypatch, tmp_path):
 
     assert (tmp_path / "Assassin.exe").read_bytes() == b"OLD-EXE"
     assert not (tmp_path / "Assassin.exe.bak").exists()
-
-
-def test_always_on_top_startup_restore(monkeypatch, tmp_path):
-    book = tmp_path / "smokebook.txt"
-    book.write_text(BOOK_CONTENT, encoding="utf-8")
-
-    for module in ["src.ui.main_window", "src.progress", "src.presets",
-                   "src.library", "src.stats"]:
-        import importlib
-
-        mod = importlib.import_module(module)
-        monkeypatch.setattr(mod, "get_app_dir", lambda: tmp_path)
-    import importlib
-
-    monkeypatch.setattr(
-        importlib.import_module("src.ui.main_window"), "get_data_dir",
-        lambda: tmp_path,
-    )
-
-    from src.settings_store import SettingsStore
-    from src.gui import MainWindow
-
-    # Keep a module-level reference alive: a discarded QApplication can be
-    # garbage-collected and take the window down with it.
-    _app = QApplication.instance() or QApplication([])
-    SettingsStore(tmp_path / "settings.json").save({"window_on_top": True}, debounce_ms=0)
-    mw = MainWindow()
-    assert bool(mw.windowFlags() & Qt.WindowStaysOnTopHint)
-
-
-def test_startup_restores_geometry_after_applying_on_top_flag(
-    monkeypatch, tmp_path
-):
-    """Saved geometry must win over native-window recreation on startup.
-
-    setWindowFlag can rebuild the native window and drop its geometry (the
-    same effect the Ctrl+Y toggle already guards against). Applying the
-    on-top flag AFTER restoring geometry therefore loses the remembered
-    position on platforms where the flag change resets it.
-    """
-    book = tmp_path / "smokebook.txt"
-    book.write_text(BOOK_CONTENT, encoding="utf-8")
-    for module in ["src.ui.main_window", "src.progress", "src.presets",
-                   "src.library", "src.stats"]:
-        import importlib
-
-        mod = importlib.import_module(module)
-        monkeypatch.setattr(mod, "get_app_dir", lambda: tmp_path)
-    import importlib
-
-    monkeypatch.setattr(
-        importlib.import_module("src.ui.main_window"), "get_data_dir",
-        lambda: tmp_path,
-    )
-
-    from src.reading_state import ReadingState
-    from src.settings_store import SettingsStore
-    from src.gui import MainWindow
-
-    SettingsStore(tmp_path / "settings.json").save(
-        {"window_on_top": True}, debounce_ms=0
-    )
-    ReadingState(tmp_path / "reading_state.json").save_state(
-        file_path=None,
-        chapter_index=0,
-        scroll_position=0,
-        window_geometry={"x": 333, "y": 222, "width": 700, "height": 500},
-    )
-
-    original_set_window_flag = MainWindow.setWindowFlag
-
-    def set_window_flag_resetting_geometry(self, flag, on=True):
-        original_set_window_flag(self, flag, on)
-        if flag == Qt.WindowStaysOnTopHint and on:
-            self.setGeometry(0, 0, 900, 600)
-
-    monkeypatch.setattr(
-        MainWindow, "setWindowFlag", set_window_flag_resetting_geometry
-    )
-    _app = QApplication.instance() or QApplication([])
-    mw = MainWindow()
-    try:
-        assert mw.geometry().getRect() == (333, 222, 700, 500)
-    finally:
-        mw._stats_buffer_seconds = 0.0
-        mw._scroll_timer.stop()
-        mw._stats_timer.stop()
-        if hasattr(mw, "_geometry_save_timer"):
-            mw._geometry_save_timer.stop()
-        mw.close()
 
 
 def test_save_reading_state_uses_normal_geometry_when_maximized(smoke_window):

@@ -1,5 +1,15 @@
 # Product Change Log
 
+## 2026-12-31
+
+### feat: 书库与书签可重命名、书名取 txt 文件名、章节规则跟随书籍
+- 书库：书名默认改为 txt 文件名（去掉扩展名），不再取“第一个章节标题”；`Ctrl+L` 书库列表新增“重命名”，自定义书名写入 `library.json` 的 `title_custom`，之后重新打开同一本书不会被覆盖；旧版自动标题在下次打开时改为文件名。
+- 书签：`Ctrl+Shift+T` 书签列表新增“重命名”，改动写入 `progress.json`（`ProgressStore.rename_bookmark`）；添加书签时的自定义名称保持不变。
+- 章节规则：`Ctrl+U` 选择规则后绑定到当前书（写入 `library.json` 的 `chapter_rule_file`），`Ctrl+L` 换书时自动使用目标书的规则；未手动绑定的书按文件名前缀自动匹配 `assets/regex/` 下同名规则（如 `雪国.txt`、`海边的卡夫卡.txt`），再回退到全局默认。没有打开书时 `Ctrl+U` 仍修改全局默认。
+- 移除 `Ctrl+Y` 置顶快捷键及 Always-on-top 功能（设置项、启动应用、帮助页和 README 一并删除）。
+- 数据安全：`progress.json` / `library.json` 改为 fsync 后原子替换，并同步写一份 `.bak`；加载时若主文件损坏（如旧版出现过的全 NUL 文件）自动读取 `.bak`。
+- 测试：新增 JSON 备份恢复、书库重命名/书名/规则绑定、书签重命名、对话框重命名和主窗口规则切换/重命名接线测试；移除置顶相关旧测试。
+
 ## 2026-12-29
 
 ### chore: 发布 v0.4.8（单实例卡死恢复修复正式发版）

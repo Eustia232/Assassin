@@ -1,10 +1,9 @@
 """Title-bar regression guards for the reader chrome.
 
 The frameless title bar used to crowd its top-right corner with a 📌
-(bookmark list) button and a 顶 (always-on-top) button. Both actions already
-have keyboard shortcuts (Ctrl+Shift+T / Ctrl+Y), so the buttons were removed
-to keep the floating window low-profile for reading at work. These tests keep
-the buttons from sneaking back in.
+(bookmark list) button and a 顶 (always-on-top) button. The bookmark list
+still has its Ctrl+Shift+T shortcut; always-on-top was removed entirely later.
+These tests keep the buttons from sneaking back in.
 """
 
 import pytest
@@ -23,7 +22,7 @@ def test_title_bar_has_no_pin_or_top_buttons():
     _app = QApplication.instance() or QApplication([])
     bar = TitleBar()
     texts = [btn.text() for btn in bar.findChildren(QPushButton)]
-    assert "顶" not in texts, "顶 removed; always-on-top stays on Ctrl+Y"
+    assert "顶" not in texts, "顶 removed with the always-on-top feature"
     assert "📌" not in texts, "📌 removed; bookmark list stays on Ctrl+Shift+T"
     assert not hasattr(bar, "pin_btn")
     assert not hasattr(bar, "bookmark_btn")
