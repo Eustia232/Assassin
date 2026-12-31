@@ -105,6 +105,19 @@ def test_book_rule_binding_persists(tmp_path: Path):
     assert reopened.get_book(p)["chapter_rule_file"] == "雪国.txt"
 
 
+def test_set_book_rule_upserts_missing_library_entry(tmp_path: Path):
+    p = tmp_path / "book.txt"
+    p.write_text("正文", encoding="utf-8")
+    lib = LibraryStore(path=tmp_path / "library.json")
+
+    assert lib.set_book_rule(p, "雪国.txt") is True
+
+    meta = lib.get_book(p)
+    assert meta is not None
+    assert meta["title"] == "book"
+    assert lib.get_book_rule(p) == "雪国.txt"
+
+
 def test_library_recovers_from_zero_filled_primary(tmp_path: Path):
     p = tmp_path / "book.txt"
     p.write_text("正文", encoding="utf-8")

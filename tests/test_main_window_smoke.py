@@ -175,6 +175,26 @@ def test_book_list_applies_rename(monkeypatch, smoke_window):
     monkeypatch.setattr(mwmod, "BookListDialog", FakeBookListDialog)
     mw.open_book_list()
     assert mw.library_store.get_book(book)["title"] == "新书名"
+    assert "新书名" in mw._title_bar.title_label.text()
+
+
+def test_invalid_bound_rule_falls_back_to_filename_rule(smoke_window):
+    mw, app, book = smoke_window
+    regex_dir = book.parent / "assets" / "regex"
+    regex_dir.mkdir(parents=True)
+    (regex_dir / "默认.txt").write_text("^第.*?章", encoding="utf-8")
+    (regex_dir / "booka.txt").write_text("^A$", encoding="utf-8")
+    (regex_dir / "broken.txt").write_text("(", encoding="utf-8")
+    booka = book.parent / "booka.txt"
+    booka.write_text("A\none\nA\ntwo", encoding="utf-8")
+    mw.open_text_file(booka)
+    app.processEvents()
+    assert mw.library_store.set_book_rule(booka, "broken.txt") is True
+
+    mw.open_text_file(booka)
+    app.processEvents()
+
+    assert mw.reader_core.get_chapter_count() == 2
 
 
 def test_bookmark_list_applies_rename(monkeypatch, smoke_window):
@@ -186,7 +206,7 @@ def test_bookmark_list_applies_rename(monkeypatch, smoke_window):
     bookmark_id = mw.progress_store.add_bookmark(book, "旧名", 0, "第1章", 0.1)
 
     class FakeBookmarkListDialog:
-        def __init__(self, bookmarks, parent=None):
+        def __init__(self, bookmarks, parent=None, **kwargs):
             self.removed = []
             self.renamed = [(str(book.resolve()), bookmark_id, "新名")]
 

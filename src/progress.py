@@ -5,7 +5,10 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 from .app_paths import get_app_dir
-from .json_storage import load_dict_with_backup, save_dict_with_backup
+from .json_storage import (
+    load_dict_with_backup_status,
+    save_dict_respecting_load,
+)
 
 
 class ProgressStore:
@@ -21,13 +24,16 @@ class ProgressStore:
         app_dir = get_app_dir()
         self.path = path or (app_dir / "progress.json")
         self._data: Dict[str, Dict[str, Any]] = {}
+        self._load_status = "missing"
         self._load()
 
     def _load(self) -> None:
-        self._data = load_dict_with_backup(self.path)
+        self._data, self._load_status = load_dict_with_backup_status(self.path)
 
     def _atomic_write(self) -> None:
-        save_dict_with_backup(self.path, self._data)
+        self._load_status = save_dict_respecting_load(
+            self.path, self._data, self._load_status
+        )
 
     def save_progress(
         self,

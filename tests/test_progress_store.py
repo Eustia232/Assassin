@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 from src.progress import ProgressStore
@@ -126,3 +127,45 @@ def test_progress_recovers_from_zero_filled_primary(tmp_path: Path):
 
     reopened = ProgressStore(path=tmp_path / "progress.json")
     assert reopened.get_bookmarks(p)[0]["name"] == "mark"
+
+
+def test_progress_does_not_overwrite_unreadable_primary(monkeypatch, tmp_path: Path):
+    import src.json_storage as storage
+
+    p = tmp_path / "book.txt"
+    p.write_text("内容", encoding="utf-8")
+    primary = tmp_path / "progress.json"
+    backup = tmp_path / "progress.json.bak"
+    primary.write_text('{"old": {"chapter_index": 1}}', encoding="utf-8")
+    backup.write_text('{"old": {"chapter_index": 0}}', encoding="utf-8")
+    before_primary = primary.read_bytes()
+    before_backup = backup.read_bytes()
+    monkeypatch.setattr(
+        storage, "_read_dict", lambda candidate: (None, "io_error")
+    )
+
+    store = ProgressStore(path=primary)
+    store.save_progress(p, 3, 0.75)
+
+    assert primary.read_bytes() == before_primary
+    assert backup.read_bytes() == before_backup
+    recovery = tmp_path / "progress.json.recovery"
+    assert json.loads(recovery.read_text(encoding="utf-8"))[
+        str(p.resolve())
+    ]["chapter_index"] == 3
+
+
+def test_corrupt_progress_file_is_quarantined_before_overwrite(tmp_path: Path):
+    p = tmp_path / "book.txt"
+    p.write_text("内容", encoding="utf-8")
+    primary = tmp_path / "progress.json"
+    primary.write_text("{ bad json", encoding="utf-8")
+
+    store = ProgressStore(path=primary)
+    store.save_progress(p, 2, 0.25)
+
+    quarantine = tmp_path / "progress.json.corrupt"
+    assert quarantine.read_text(encoding="utf-8") == "{ bad json"
+    assert json.loads(primary.read_text(encoding="utf-8"))[
+        str(p.resolve())
+    ]["chapter_index"] == 2

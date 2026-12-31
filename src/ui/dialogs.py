@@ -1,7 +1,7 @@
 """Dialogs: chapter list, rule selector, settings, bookmarks."""
 
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from PySide6.QtCore import QRect, Qt
 from PySide6.QtGui import QColor, QGuiApplication, QKeySequence, QShortcut
@@ -646,16 +646,23 @@ class BookmarkListDialog(QDialog):
     exists are disabled (greyed out, tooltip "文件不存在"). Deletions are
     recorded in `removed` as (path_str, bookmark_id) pairs for the caller
     to persist via ProgressStore.remove_bookmark(). Renames are recorded in
-    `renamed` as (path_str, bookmark_id, new_name) triples.
+    `renamed` as (path_str, bookmark_id, new_name) triples; both removals
+    and renames are applied by the caller even when the dialog is cancelled.
     """
 
-    def __init__(self, bookmarks: List[Tuple[str, Dict[str, Any]]], parent=None):
+    def __init__(
+        self,
+        bookmarks: List[Tuple[str, Dict[str, Any]]],
+        parent=None,
+        title_for_path: Optional[Callable[[str], str]] = None,
+    ):
         super().__init__(parent)
         self.setWindowTitle("书签")
         self.resize(460, 420)
         self._entries: List[Tuple[str, Dict[str, Any]]] = list(bookmarks)
         self.removed: List[Tuple[str, str]] = []
         self.renamed: List[Tuple[str, str, str]] = []
+        self._title_for_path = title_for_path
 
         layout = QVBoxLayout(self)
 
@@ -687,20 +694,28 @@ class BookmarkListDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
-    @staticmethod
-    def _format_text(book_path: str, bookmark: Dict[str, Any]) -> str:
+    def _book_title(self, book_path: str) -> str:
+        if self._title_for_path is not None:
+            try:
+                title = str(self._title_for_path(book_path)).strip()
+                if title:
+                    return title
+            except Exception:
+                pass
+        return Path(book_path).stem
+
+    def _format_text(self, book_path: str, bookmark: Dict[str, Any]) -> str:
         name = str(bookmark.get("name", ""))
         chapter_title = str(bookmark.get("chapter_title", ""))
         ratio = float(bookmark.get("scroll_ratio", 0.0))
         return (
-            f"{name} — {Path(book_path).stem} · {chapter_title} · "
+            f"{name} — {self._book_title(book_path)} · {chapter_title} · "
             f"{round(ratio * 100)}%"
         )
 
-    @classmethod
-    def _make_item(cls, book_path: str, bookmark: Dict[str, Any]) -> QListWidgetItem:
+    def _make_item(self, book_path: str, bookmark: Dict[str, Any]) -> QListWidgetItem:
         """Build one list row; disable it when the book file is gone."""
-        item = QListWidgetItem(cls._format_text(book_path, bookmark))
+        item = QListWidgetItem(self._format_text(book_path, bookmark))
         if not Path(book_path).exists():
             item.setFlags(item.flags() & ~Qt.ItemIsEnabled)
             item.setToolTip("文件不存在")
@@ -758,6 +773,7 @@ class BookListDialog(QDialog):
     are disabled (greyed, tooltip "文件不存在"). Removals are recorded in
     ``removed`` as path strings; renames are recorded in ``renamed`` as
     (path_str, new_title) pairs for the caller to persist via LibraryStore.
+    Both removals and renames are applied even when the dialog is cancelled.
     """
 
     def __init__(self, rows: List[Dict[str, Any]], parent=None):

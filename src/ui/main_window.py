@@ -1,5 +1,6 @@
 """MainWindow orchestration and the application entry point."""
 
+import html
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -487,6 +488,12 @@ class MainWindow(QMainWindow):
         if target_ratio is not None:
             self._request_scroll_restore(ratio=target_ratio)
 
+    def _book_title(self, path: Path) -> str:
+        """Library title when set, otherwise the file's stem."""
+        meta = self.library_store.get_book(path)
+        title = str((meta or {}).get("title") or "").strip()
+        return title or path.stem or str(path)
+
     def _update_title_bar(self) -> None:
         """Update title bar: bold book name + muted chapter/scroll status."""
         if not self._current_file:
@@ -506,7 +513,8 @@ class MainWindow(QMainWindow):
         else:
             percentage = 100  # Content fits without scrolling
 
-        self._title_bar.title_label.setText(f"<b>{self._current_file.stem}</b>")
+        title = html.escape(self._book_title(self._current_file))
+        self._title_bar.title_label.setText(f"<b>{title}</b>")
         if total > 1:
             self._title_bar.status_label.setText(
                 f"[{current}/{total}] {percentage}%"
@@ -866,16 +874,19 @@ class MainWindow(QMainWindow):
     def _resolve_rule_file(self, book_path: Optional[Path] = None) -> str:
         """Pick the TOC regex for a book: binding > filename match > default."""
         regex_dir = self._get_regex_dir()
+        candidates: List[Optional[str]] = []
         if book_path is not None:
-            bound = self.library_store.get_book_rule(book_path)
-            if bound and (regex_dir / bound).is_file():
-                return bound
-            auto = find_rule_for_book(book_path, regex_dir)
-            if auto:
-                return auto
-        fallback = self.settings_store.get().get("chapter_rule_file")
-        if isinstance(fallback, str) and fallback and (regex_dir / fallback).is_file():
-            return fallback
+            candidates.append(self.library_store.get_book_rule(book_path))
+            candidates.append(find_rule_for_book(book_path, regex_dir))
+        candidates.append(self.settings_store.get().get("chapter_rule_file"))
+        for candidate in candidates:
+            if not isinstance(candidate, str) or not candidate:
+                continue
+            if not (regex_dir / candidate).is_file():
+                continue
+            _pattern, error = load_rule_pattern(regex_dir, candidate)
+            if error is None:
+                return candidate
         return "默认.txt"
 
     def _get_chapter_pattern(self, book_path: Optional[Path] = None) -> str:
@@ -1115,11 +1126,13 @@ class MainWindow(QMainWindow):
 
         self._dialog_open = False
 
-        # Removals take effect immediately, even when the dialog is cancelled
+        # Removals/renames take effect immediately, even on Cancel (matching
+        # the dialog's documented behaviour for deletions).
         for path_str in dlg.removed:
             self.library_store.remove_book(Path(path_str))
         for path_str, new_title in dlg.renamed:
             self.library_store.rename_book(Path(path_str), new_title)
+        self._update_title_bar()
 
         if accepted:
             selected = dlg.get_selected_path()
@@ -1183,12 +1196,16 @@ class MainWindow(QMainWindow):
         self._dialog_open = True
         self._auto_hide_timer.stop()
 
-        dlg = BookmarkListDialog(self.progress_store.list_all_bookmarks(), self)
+        dlg = BookmarkListDialog(
+            self.progress_store.list_all_bookmarks(),
+            self,
+            title_for_path=lambda path_str: self._book_title(Path(path_str)),
+        )
         accepted = dlg.exec()
 
         self._dialog_open = False
 
-        # Deletions take effect immediately, even when the dialog is cancelled
+        # Deletions/renames take effect immediately, even on Cancel.
         for book_path, bookmark_id in dlg.removed:
             self.progress_store.remove_bookmark(Path(book_path), bookmark_id)
         for book_path, bookmark_id, new_name in dlg.renamed:

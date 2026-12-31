@@ -60,6 +60,19 @@ def test_bookmark_list_dialog_ignores_cancel_and_empty_name(monkeypatch, tmp_pat
     assert bookmark["name"] == "旧名字"
 
 
+def test_bookmark_list_dialog_uses_custom_book_title(tmp_path: Path):
+    book = tmp_path / "re0.txt"
+    book.write_text("正文", encoding="utf-8")
+    bookmark = {"id": "bm1", "name": "书签", "chapter_title": "第1章"}
+    _app()
+    dlg = BookmarkListDialog(
+        [(str(book.resolve()), bookmark)],
+        title_for_path=lambda _path: "Re:Zero",
+    )
+
+    assert "Re:Zero" in dlg.list_widget.item(0).text()
+
+
 def test_book_list_dialog_renames_selected_book(monkeypatch, tmp_path: Path):
     book = tmp_path / "re0  1-37.txt"
     book.write_text("正文", encoding="utf-8")
