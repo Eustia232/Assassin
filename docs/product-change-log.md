@@ -2,6 +2,11 @@
 
 ## 2026-12-31
 
+### chore: 发布 v0.4.9
+- 版本 0.4.8 → 0.4.9（`pyproject.toml` 与 `src/app_version.py` 同步）。
+- 包含本日改动：书库/书签重命名、书名默认取 txt 文件名、章节规则跟随书籍、移除 Ctrl+Y、进度/书库数据落盘加固。
+- 由 `v0.4.9` tag 触发 GitHub Actions 构建 Windows zip / Linux AppImage 并发布 Release。
+
 ### feat: 书库与书签可重命名、书名取 txt 文件名、章节规则跟随书籍
 - 书库：书名默认改为 txt 文件名（去掉扩展名），不再取“第一个章节标题”；`Ctrl+L` 书库列表新增“重命名”，自定义书名写入 `library.json` 的 `title_custom`，之后重新打开同一本书不会被覆盖；旧版自动标题在下次打开时改为文件名。
 - 书签：`Ctrl+Shift+T` 书签列表新增“重命名”，改动写入 `progress.json`（`ProgressStore.rename_bookmark`）；添加书签时的自定义名称保持不变。
